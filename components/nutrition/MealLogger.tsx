@@ -1996,6 +1996,27 @@ function ScreenLibrary({
   const [error, setError] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<{ type: 'recipe'; id: string } | null>(null)
   const [expandedRecipeId, setExpandedRecipeId] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
+
+  // A–Z by name (German collation: Ä sorts with A, case ignored). When a
+  // query is typed: names starting with it first, then names containing it
+  // elsewhere — each group A–Z. Matching ignores case and accents.
+  const visibleRecipes = useMemo(() => {
+    const byName = (a: RecipeRow, b: RecipeRow) =>
+      a.name.localeCompare(b.name, 'de', { sensitivity: 'base' })
+    const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    const q = fold(query.trim())
+    if (!q) return [...recipes].sort(byName)
+    const starts: RecipeRow[] = []
+    const contains: RecipeRow[] = []
+    for (const r of recipes) {
+      const name = fold(r.name)
+      if (name.startsWith(q)) starts.push(r)
+      else if (name.includes(q)) contains.push(r)
+    }
+    return [...starts.sort(byName), ...contains.sort(byName)]
+  }, [recipes, query])
 
   const fetchAll = useCallback(async () => {
     setLoading(true)
@@ -2039,6 +2060,34 @@ const pickRecipeFoodItem = (recipe: RecipeRow): FoodItem | null => {
     >
       <Header title="My Library" onBack={onBack} backLabel="Back" />
 
+      {/* Search sits outside the scroll area so it stays pinned at the top */}
+      <div className="library-search">
+        <input
+          ref={searchRef}
+          type="search"
+          inputMode="search"
+          enterKeyHint="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search library"
+          aria-label="Search library"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          className="library-search__input"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => { setQuery(''); searchRef.current?.focus() }}
+            aria-label="Clear search"
+            className="library-search__clear"
+          >
+            ×
+          </button>
+        )}
+      </div>
+
       <div style={{ flex: 1, overflowY: 'auto', padding: '4px 16px calc(24px + env(safe-area-inset-bottom))' }}>
         {error && (
           <div style={{ fontSize: 12, color: 'var(--color-danger)', marginBottom: 8 }}>{error}</div>
@@ -2067,9 +2116,11 @@ const pickRecipeFoodItem = (recipe: RecipeRow): FoodItem | null => {
                 <div style={{ fontSize: 13, color: 'var(--color-text-dim)', textAlign: 'center', padding: 16 }}>
                   No recipes yet.
                 </div>
+              ) : visibleRecipes.length === 0 ? (
+                <div className="library-search__empty">No matches</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {recipes.map(recipe => {
+                  {visibleRecipes.map(recipe => {
                     const isDraft = recipe.status === 'draft'
                     const foodItem = pickRecipeFoodItem(recipe)
                     const isConfirming = confirmDeleteId?.id === recipe.id && confirmDeleteId?.type === 'recipe'
