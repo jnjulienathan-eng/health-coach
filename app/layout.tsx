@@ -20,6 +20,7 @@ export const metadata: Metadata = {
   title: "BodyCipher",
   description: "decode your body",
   manifest: '/manifest.json',
+  robots: { index: false, follow: false },
   icons: {
     apple: '/apple-touch-icon.png',
   },

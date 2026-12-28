@@ -8,10 +8,16 @@
 // request fails or takes too long: rendering from it first could show, and
 // save to, the wrong date if the zone was changed on another device.
 //
+// A 401 is different from a failed request: the sign-in has ended. The saved
+// list is not used then. The app stays as it is, unsaved edits included, under
+// a notice to sign in again.
+//
 // It also works out, each time the list is read, whether to ask about switching
 // zone (lib/deviceZone.ts), and makes the switch or the undo.
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import SignedOutNotice from '@/components/SignedOutNotice'
+import { SIGNED_IN_EVENT, SIGNED_OUT_EVENT } from '@/lib/signedOut'
 import { deviceTimeZone, readNotNow, reviewDeviceZone, writeNotNow } from '@/lib/deviceZone'
 import { parsePeriods, samePeriods, type TimeZonePeriod } from '@/lib/localTime'
 
@@ -21,8 +27,8 @@ const TIMEOUT_MS = 8000
 interface TimeZoneContextValue {
   periods: TimeZonePeriod[]
   // Re-reads the timeline and resolves with the list now in use. Never rejects:
-  // if the request fails, that is the last known list.
-  refresh: () => Promise<TimeZonePeriod[]>
+  // if the request fails, that is the last known list. Null when signed out.
+  refresh: () => Promise<TimeZonePeriod[] | null>
   // False when the list is the saved copy or the fallback.
   live: boolean
   // The device's zone, when its clock differs and Julie hasn't said "Not now".
@@ -54,11 +60,13 @@ function writeCache(periods: TimeZonePeriod[]) {
   }
 }
 
-async function requestPeriods(): Promise<TimeZonePeriod[]> {
+// Null when signed out. Rejects on any other failure.
+async function requestPeriods(): Promise<TimeZonePeriod[] | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
     const res = await fetch('/api/time-zone', { cache: 'no-store', signal: controller.signal })
+    if (res.status === 401) return null
     if (!res.ok) throw new Error(`status ${res.status}`)
     const periods = parsePeriods((await res.json() as { periods?: unknown }).periods)
     if (periods.length === 0) throw new Error('no usable periods')
@@ -71,11 +79,12 @@ async function requestPeriods(): Promise<TimeZonePeriod[]> {
 export default function TimeZoneProvider({ children }: { children: React.ReactNode }) {
   const [periods, setPeriods] = useState<TimeZonePeriod[] | null>(null)
   const known = useRef<TimeZonePeriod[] | null>(null)
-  const inFlight = useRef<Promise<TimeZonePeriod[]> | null>(null)
+  const inFlight = useRef<Promise<TimeZonePeriod[] | null> | null>(null)
   // Raised by every switch or undo, so that a list requested before it can't
   // overwrite the newer one.
   const changes = useRef(0)
   const [live, setLive] = useState(false)
+  const [signedOut, setSignedOut] = useState(false)
   const [ask, setAsk] = useState<string | null>(null)
   // Kept here as well as in localStorage, in case storage is blocked.
   const notNow = useRef<string[] | null>(null)
@@ -102,12 +111,18 @@ export default function TimeZoneProvider({ children }: { children: React.ReactNo
     // Regaining focus can fire two events at once; they share one request.
     if (inFlight.current) return inFlight.current
     const startedAt = changes.current
-    let request: Promise<TimeZonePeriod[]> | null = null
+    let request: Promise<TimeZonePeriod[] | null> | null = null
     request = (async () => {
       let next: TimeZonePeriod[]
       let isLive = true
       try {
-        next = await requestPeriods()
+        const loaded = await requestPeriods()
+        setSignedOut(loaded === null)
+        if (loaded === null) {
+          if (inFlight.current === request) inFlight.current = null
+          return null
+        }
+        next = loaded
         if (changes.current === startedAt) writeCache(next)
       } catch (e) {
         isLive = false
@@ -124,6 +139,10 @@ export default function TimeZoneProvider({ children }: { children: React.ReactNo
 
   const change = useCallback(async (url: string, init: RequestInit): Promise<ZoneChange> => {
     const res = await fetch(url, { ...init, cache: 'no-store' }).catch(() => null)
+    if (res?.status === 401) {
+      setSignedOut(true)
+      throw new Error('You’re signed out. Sign in and try again.')
+    }
     const body = await res?.json().catch(() => null) as { periods?: unknown; recompute_failed?: boolean; error?: string } | null | undefined
     const next = res?.ok ? parsePeriods(body?.periods) : []
     if (next.length === 0) throw new Error(body?.error ?? 'No connection. Try again.')
@@ -159,8 +178,28 @@ export default function TimeZoneProvider({ children }: { children: React.ReactNo
 
   useEffect(() => { void refresh() }, [refresh])
 
-  if (periods === null) return null
-  return <TimeZoneContext.Provider value={{ periods, refresh, live, ask, dismissAsk, switchZone, undoZone }}>{children}</TimeZoneContext.Provider>
+  useEffect(() => {
+    const onSignedOut = () => setSignedOut(true)
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut)
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut)
+  }, [])
+
+  // Signed in again, perhaps in another tab: the notice goes once a request works.
+  useEffect(() => {
+    if (!signedOut) return
+    const onVisible = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [signedOut, refresh])
+
+  return (
+    <>
+      {signedOut && <SignedOutNotice onSignedIn={() => { void refresh(); window.dispatchEvent(new Event(SIGNED_IN_EVENT)) }} />}
+      {periods !== null && (
+        <TimeZoneContext.Provider value={{ periods, refresh, live, ask, dismissAsk, switchZone, undoZone }}>{children}</TimeZoneContext.Provider>
+      )}
+    </>
+  )
 }
 
 export function useTimeZone(): TimeZoneContextValue {

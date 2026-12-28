@@ -15,7 +15,9 @@ import ContextSection from '@/components/sections/ContextSection'
 import Glp1Section from '@/components/sections/Glp1Section'
 import ExploreTab from '@/components/ExploreTab'
 import SplashScreen from '@/components/SplashScreen'
-import { enableNotifications } from '@/components/SwRegister'
+import { enableNotifications, renewSubscription } from '@/components/SwRegister'
+import SignOutButton from '@/components/SignOutButton'
+import { reportSignedOut, SIGNED_IN_EVENT } from '@/lib/signedOut'
 import { Syringe } from 'lucide-react'
 import TimeZoneProvider, { useTimeZone, type ZoneChange } from '@/components/TimeZoneProvider'
 import { TimeZoneBanner, TimeZoneSheet } from '@/components/TimeZoneSwitch'
@@ -1343,6 +1345,7 @@ function HistoryRow({ entry, onSelectDate }: { entry: DailyEntry; onSelectDate: 
 // BODYCIPHER.md.
 async function fetchEntry(date: string): Promise<DailyEntry> {
   const res = await fetch(`/api/entries?date=${encodeURIComponent(date)}`, { cache: 'no-store' })
+  if (res.status === 401) reportSignedOut()
   if (!res.ok) throw new Error(`Failed to load entry: ${res.status}`)
   return res.json()
 }
@@ -1366,6 +1369,7 @@ async function postEntry(entry: DailyEntry): Promise<void> {
     body: JSON.stringify(entry),
     cache: 'no-store',
   })
+  if (res.status === 401) reportSignedOut()
   if (!res.ok) throw new Error(`Failed to save entry: ${res.status}`)
 }
 
@@ -1625,6 +1629,8 @@ function App() {
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | null>(null)
   useEffect(() => {
     if ('Notification' in window) setNotifPerm(Notification.permission)
+    // Here and not in the root layout: App only mounts when signed in.
+    void renewSubscription()
   }, [])
 
   const isToday = currentDate === todayStr()
@@ -1680,32 +1686,38 @@ function App() {
   // window focus doesn't. Also run after a time zone switch or undo.
   // Unsaved edits are never dropped: the app then stays on their date and says
   // so (heldDate), instead of moving to the new today.
+  const hasUnsaved = useCallback(() =>
+    cycleEditedRef.current || openDraftsRef.current.size > 0
+      || hasUnsavedEdits(savedEntryRef.current, entryRef.current), [])
+
   const checkToday = useCallback(async (reload: boolean) => {
-    const today = localDate(await refreshTimeZone())
+    const zones = await refreshTimeZone()
+    if (zones === null) return   // signed out: leave everything as it is
+    const today = localDate(zones)
     const before = knownTodayRef.current
     const shown = latestEntryDateRef.current   // the date on screen
     if (today !== before) {
       knownTodayRef.current = today
       setKnownToday(today)
       if (shown === before) {
-        const unsaved = cycleEditedRef.current || openDraftsRef.current.size > 0
-          || hasUnsavedEdits(savedEntryRef.current, entryRef.current)
-        if (unsaved) { setHeldError(false); setHeldDate(before) }
+        if (hasUnsaved()) { setHeldError(false); setHeldDate(before) }
         else setCurrentDate(d => (d === before ? today : d))
         return   // the date change loads the new day
       }
     }
     if (reload && shown) loadDay(shown)
-  }, [loadDay, refreshTimeZone])
+  }, [loadDay, refreshTimeZone, hasUnsaved])
 
   useEffect(() => {
     const onVisible = () => { if (document.visibilityState === 'visible') void checkToday(true) }
     const onWindowFocus = () => void checkToday(false)
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('focus', onWindowFocus)
+    window.addEventListener(SIGNED_IN_EVENT, onVisible)
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onWindowFocus)
+      window.removeEventListener(SIGNED_IN_EVENT, onVisible)
     }
   }, [checkToday])
 
@@ -4285,6 +4297,8 @@ function App() {
                 })}
               </>
             )}
+
+            <SignOutButton hasUnsaved={hasUnsaved} />
 
           </div>
         )}

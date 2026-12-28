@@ -35,21 +35,25 @@ export async function enableNotifications(): Promise<NotificationPermission> {
   return result
 }
 
+// Permission already granted: makes sure the server has this device's
+// subscription. Called by App, which only mounts when signed in, so it never
+// runs on the login page.
+export async function renewSubscription(): Promise<void> {
+  if (!('serviceWorker' in navigator) || !('Notification' in window)) return
+  if (Notification.permission !== 'granted') return
+  try {
+    await subscribeAndSend(await navigator.serviceWorker.ready)
+  } catch {
+    // Tried again the next time the app opens.
+  }
+}
+
+// Only registers the service worker: this runs on every page, signed in or not.
 export default function SwRegister() {
   useEffect(() => {
     if (!('serviceWorker' in navigator) || !('Notification' in window)) return
 
-    navigator.serviceWorker
-      .register('/sw.js')
-      .then(async (registration) => {
-        if (Notification.permission === 'granted') {
-          // Already granted — ensure we have a subscription stored.
-          await subscribeAndSend(registration)
-        }
-        // 'default': wait for user gesture via enableNotifications()
-        // 'denied': do nothing
-      })
-      .catch(() => {})
+    navigator.serviceWorker.register('/sw.js').catch(() => {})
   }, [])
 
   return null

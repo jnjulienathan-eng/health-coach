@@ -20,8 +20,16 @@ self.addEventListener('notificationclick', (event) => {
     event.waitUntil(
       fetch('/api/notifications/supplement-confirm', {
         method: 'POST',
+        credentials: 'same-origin', // the sign-in cookie goes along
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tag }),
+      }).then((res) => {
+        if (res.status !== 401) return
+        return self.registration.showNotification("You're signed out", {
+          body: "That wasn't saved. Open BodyCipher, sign in and log it there.",
+          icon: '/apple-touch-icon.png',
+          tag,
+        })
       })
     )
   }
