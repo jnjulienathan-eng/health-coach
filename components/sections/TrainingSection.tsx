@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { TrainingData, TrainingSession } from '@/lib/types'
 import { zone3Intensity } from '@/lib/types'
 import Section from '@/components/ui/Section'
@@ -14,6 +14,7 @@ interface Props {
   saving?: boolean
   basalCalories?: number | null
   activeCalories?: number | null
+  onDraftOpen?: (name: string, open: boolean) => void   // must be a stable function
 }
 
 const ACTIVITIES: {
@@ -95,7 +96,7 @@ function formatStartTime(periods: readonly TimeZonePeriod[], startTime: string |
   }
 }
 
-export default function TrainingSection({ data, onChange, onSave, saving, basalCalories = null, activeCalories = null }: Props) {
+export default function TrainingSection({ data, onChange, onSave, saving, basalCalories = null, activeCalories = null, onDraftOpen }: Props) {
   const [localSaved, setLocalSaved] = useState(false)
   const [saveError, setSaveError] = useState(false)
   const [closeTick, setCloseTick] = useState(0)
@@ -104,6 +105,12 @@ export default function TrainingSection({ data, onChange, onSave, saving, basalC
   const [customMin, setCustomMin] = useState<number>(30)
   const [customZone3, setCustomZone3] = useState<number | null>(null)
   const [customCal, setCustomCal] = useState<number | null>(null)
+
+  // Tells the app that something is being typed that it can't see.
+  useEffect(() => {
+    onDraftOpen?.('training', showCustomForm)
+    return () => onDraftOpen?.('training', false)
+  }, [onDraftOpen, showCustomForm])
 
   const isComplete = data.sessions.length > 0
 

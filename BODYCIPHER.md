@@ -1,6 +1,12 @@
 # BODYCIPHER
 _Single source of truth. Read at the start of every Claude Code session. Update at the end of every session._
-_Last updated: December 28, 2026 (Session 1 of 2: local time zone, branch `feat/local-time-zone`, logic only, no UI). The app's clock was hardcoded to Europe/Berlin, so in San Francisco "today" flipped at 15:00, dinner counted toward the next day, and meals logged after 15:00 were stored a day early.
+_Last updated: December 28, 2026 (Session 2 of 2: switching time zone, branch `feat/time-zone-switch`). When a device's clock differs from the app's current zone, the Today tab asks once whether to switch. One tap adds a row to `time_zone_periods` and every device follows. Nothing ever switches without a tap.
+- **New:** `POST` and `DELETE /api/time-zone`, the banner, the zone label under the date with its sheet, and undo. See TIME ZONE SWITCH.
+- **Unsaved edits are kept:** reloading a date no longer overwrites sections edited but not saved, and the app doesn't move to a new today while there are any. This also covers the ordinary midnight change and returning to the app.
+- **`atLocalDate()`** returns now for a date after today, so a meal can't be logged in the future just after switching westwards. The next-day arrow is disabled from today on.
+- **Shared recompute:** `recomputeDays()` in `lib/timeZoneChange.ts` is used by the switch, the undo and the daily Oura cron.
+- **Tests:** 37 new, total 189, against a mocked database. `vitest.config.mts` is new: it resolves `@/…` imports, which route tests need. No migration._
+_Previous update: December 28, 2026 (Session 1 of 2: local time zone, branch `feat/local-time-zone`, logic only, no UI). The app's clock was hardcoded to Europe/Berlin, so in San Francisco "today" flipped at 15:00, dinner counted toward the next day, and meals logged after 15:00 were stored a day early.
 - **One timeline of zones** in the new table `time_zone_periods`. The zone for any instant is the row with the latest `starts_at` at or before it. Every local date and time in the app derives from that; the device's own zone is never used. See PROJECT → Time zone and DATA MODEL → `time_zone_periods`.
 - **`lib/localTime.ts` replaces `lib/berlinTime.ts`** (deleted). New: `lib/timeZone.ts` (server loader), `GET /api/time-zone`, `components/TimeZoneProvider.tsx`.
 - **Bug fixed:** editing a meal's time so that it moves to another app day now recomputes the summary and scores of both days and refreshes the day view.
@@ -163,6 +169,22 @@ See SCORING MODEL, Coach Tab and "Oura Ring sleep sync". Previous session: Oura 
 - **Never** use `new Date().getHours()`, `toLocaleTimeString()` without a zone, or `toISOString().slice(0, 10)` of "now" for a local date or time.
 **Sections:** `components/sections/` — SleepSection, TrainingSection, NutritionSection, HydrationSection, SupplementsSection, Glp1Section (+ named export `Glp1RefillCard`, not date-navigable), ContextSection
 **Other components:** `components/ExploreTab.tsx`, `components/DashboardTab.tsx` (not imported, preserved on disk), `components/HistoryTab.tsx` (not imported, preserved on disk), `components/GoalsTab.tsx` (not imported, preserved on disk), `components/SplashScreen.tsx`
+
+---
+
+## TIME ZONE SWITCH (added Dec 28, 2026)
+
+**The device's own zone is read in one place only:** `deviceTimeZone()` in `lib/deviceZone.ts`, and only to decide whether to ask. Never derive a date or time from it.
+
+- **When it asks** (`reviewDeviceZone()`): on open and on every focus, right after the zone list is read. It compares current UTC offsets, not names, so Vienna or Paris is no question on Berlin time. It doesn't ask if the list is the saved copy or the fallback, or if the device reports no named place ("UTC", "Etc/…").
+- **Banner** (`TimeZoneBanner`, `components/TimeZoneSwitch.tsx`), top of the Today tab: "You're on Los Angeles time. Switch?", a "Since now" line that opens to an earlier date and time read in the new zone, "Switch" and "Not now".
+- **"Not now"** is stored per zone in localStorage (`bodycipher.timeZoneNotNow`) and cleared once the device's clock matches the app again. Picking a zone by hand that isn't the device's counts as "Not now" for the device's zone.
+- **By hand:** the label under the date ("Los Angeles time") opens `TimeZoneSheet`: a searchable zone list (used zones first; `lib/zoneText.ts` adds places such as San Francisco and Munich), the same Since field, and "Undo last change" with a confirm step.
+- **Server** (`lib/timeZoneChange.ts`): after a switch or undo it recomputes the summary and scores, oldest first, from the day before the change to today, for at most the latest 14 days. It covers "today" in both the old and the new zone, so a day that lost its meals doesn't keep its old summary. If a day fails, the change is kept, the error is logged and `recompute_failed` is true; the app then shows a notice.
+- **After a switch or undo** `TimeZoneProvider` takes the new list, and `checkToday()` in `app/page.tsx` (the focus logic) moves to the new today if today was on screen. A date Julie navigated to stays.
+- **Unsaved edits** (`lib/entryEdits.ts`): when a date is loaded again, sections edited but not saved stay and the rest is refreshed. If today moved on while there are unsaved edits, or the meal logger or custom session form is open, the app stays on that date and shows "Today is now …" with "Save and go to today" / "Stay here".
+- **Known limit:** a meal logged while the app is held on an earlier date is stored on that date at the current clock time, as for any past date. Check the time on the confirm screen.
+- **Testing:** previews use the production database. Never add or remove `time_zone_periods` rows there to test; the route tests mock the database.
 
 ---
 
@@ -868,6 +890,8 @@ After every meal_log save, edit, or delete:
 | /api/nutrition/meal | PATCH | Update peak_glucose_mmol and/or logged_at (ISO string, time-only edit — date preserved client-side). If the new time moves the meal to another app day, recomputes the summary and scores of both days and returns `{ok, dates: [old, new]}` (Dec 28, 2026); otherwise nothing is recomputed. |
 | /api/nutrition/meal | DELETE | Delete meal_log (cascades). Re-upserts summary. Returns `{ok, deleted: true, id, name, date}`, or `{ok: true, deleted: false}` if the id doesn't exist (the `deleted`/`id`/`name` fields were added Nov 20, 2026 for the MCP `delete_meal` tool; the UI only checks `ok`). |
 | /api/time-zone | GET | `{ periods: [{ starts_at, time_zone }] }`, oldest first. 500 if the table can't be read, so a device keeps its last known list. Added Dec 28, 2026. |
+| /api/time-zone | POST | `{ time_zone, starts_at? }` (default now). 400 for an unknown zone, a future start, a start at or before the latest row, or a timestamp without a UTC offset. If the zone is already current, adds nothing. Returns `{ periods, changed, recomputed, recompute_failed }`. |
+| /api/time-zone | DELETE | Removes the latest row only; 409 if it is the only one. Optional `?starts_at=` names the row meant: 409 if it is no longer the latest, so two devices can't undo twice. Same response as POST. |
 | /api/nutrition/day | GET ?date= | Meals + items + food_items joined + peak_glucose + summary row. 05:00 boundary. |
 | /api/nutrition/recipe | GET/POST/PUT/DELETE | Recipe CRUD. Handles cooked and raw modes. Creates/updates food_items entry. DELETE returns `{ok, deleted: true, id, name}`, or `{ok: true, deleted: false}` if the id doesn't exist (fields added Nov 20, 2026 for the MCP `delete_recipe` tool). |
 | /api/nutrition/estimate | POST | Anthropic Vision. image base64 + description → JSON macros + confidence. No DB write. |
@@ -1593,8 +1617,8 @@ Stores Web Push device subscriptions for server-initiated notifications.
 
 - starts_at (timestamptz), time_zone (text, IANA name). One row per change of zone; the zone for an instant is the row with the latest `starts_at` at or before it.
 - Seeded: Europe/Berlin from 2000-01-01, America/Los_Angeles from 2026-12-26T20:00:00Z.
-- Read only through `lib/timeZone.ts` with the service role. The anon key gets "permission denied". Migration run by Julie in the Supabase SQL editor.
-- Until Session 2 adds the UI, a change of zone is a new row added by hand, with `starts_at` = the moment the new zone should begin.
+- Read through `lib/timeZone.ts` and written only by `lib/timeZoneChange.ts`, with the service role. The anon key gets "permission denied". Migration run by Julie in the Supabase SQL editor.
+- Rows are added and undone in the app (see TIME ZONE SWITCH). Only the latest row can be removed there; older rows need the SQL editor.
 
 ### `user_profiles`
 
@@ -1631,7 +1655,7 @@ See Nutrition section above. Eight tables: food_items, meal_logs, meal_log_items
 
 ### Pre-existing exposure — internal nutrition routes have no auth (flagged Nov 20, 2026, not fixed)
 
-`/api/nutrition/meal/quick-log`, `/api/nutrition/recipe/quick-import`, and the `DELETE` handlers of `/api/nutrition/meal` and `/api/nutrition/recipe` verify neither `x-mcp-secret` nor any other auth. The MCP tools send `x-mcp-secret`, but nothing checks it, so anyone who knows the URLs can log, import or delete meals and recipes. This predates the MCP read/delete tools and was not changed by them. The fix needs care: the app's own UI calls the meal and recipe routes from the browser with no secret, so a plain header check there would break the UI.
+`/api/nutrition/meal/quick-log`, `/api/nutrition/recipe/quick-import`, and the `DELETE` handlers of `/api/nutrition/meal` and `/api/nutrition/recipe` verify neither `x-mcp-secret` nor any other auth. The MCP tools send `x-mcp-secret`, but nothing checks it, so anyone who knows the URLs can log, import or delete meals and recipes. Since Dec 28, 2026 the same is true of `POST` and `DELETE /api/time-zone`: anyone who knows the URL can switch or undo the time zone. This predates the MCP read/delete tools and was not changed by them. The fix needs care: the app's own UI calls the meal and recipe routes from the browser with no secret, so a plain header check there would break the UI.
 
 ### Correction (Sept 12, 2026, later same day) — LibreView connector is NOT broken; prior backlog entry was a false alarm from a flawed diagnostic
 

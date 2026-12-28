@@ -17,8 +17,11 @@ import ExploreTab from '@/components/ExploreTab'
 import SplashScreen from '@/components/SplashScreen'
 import { enableNotifications } from '@/components/SwRegister'
 import { Syringe } from 'lucide-react'
-import TimeZoneProvider, { useTimeZone } from '@/components/TimeZoneProvider'
-import { addDays, localDate, localHHMM, localParts, type TimeZonePeriod } from '@/lib/localTime'
+import TimeZoneProvider, { useTimeZone, type ZoneChange } from '@/components/TimeZoneProvider'
+import { TimeZoneBanner, TimeZoneSheet } from '@/components/TimeZoneSwitch'
+import { hasUnsavedEdits, keepUnsavedEdits } from '@/lib/entryEdits'
+import { cityName } from '@/lib/zoneText'
+import { addDays, localDate, localHHMM, localParts, timeZoneAt, type TimeZonePeriod } from '@/lib/localTime'
 
 // ─── Date utilities ───────────────────────────────────────────────
 // "Today" always comes from the time zone timeline (lib/localTime.ts), never
@@ -1498,7 +1501,7 @@ export default function Page() {
 }
 
 function App() {
-  const { periods, refresh: refreshTimeZone } = useTimeZone()
+  const { periods, refresh: refreshTimeZone, ask: askZone, dismissAsk, switchZone, undoZone } = useTimeZone()
   const todayStr = useCallback(() => localDate(periods), [periods])
   const [activeTab,     setActiveTab]     = useState<Tab>('today')
   const [currentDate,   setCurrentDate]   = useState(todayStr)
@@ -1519,6 +1522,25 @@ function App() {
   // one has since superseded it and bail out instead of overwriting fresher
   // state. See BODYCIPHER.md RLS fix session 2 bugfix note.
   const latestEntryDateRef = useRef<string | null>(null)
+
+  // ── Unsaved edits ───────────────────────────────────────────────
+  // The entry as last loaded or saved. What differs from it isn't saved yet.
+  const savedEntryRef  = useRef<DailyEntry | null>(entry)
+  const entryRef       = useRef(entry)
+  const cycleEditedRef = useRef(false)
+  // Forms open inside a section (meal logger, custom session): their contents
+  // aren't in `entry`.
+  const openDraftsRef  = useRef(new Set<string>())
+  useEffect(() => { entryRef.current = entry }, [entry])
+  const onDraftOpen = useCallback((name: string, open: boolean) => {
+    if (open) openDraftsRef.current.add(name)
+    else openDraftsRef.current.delete(name)
+  }, [])
+  // The date kept on screen, because of unsaved edits, when today moved on.
+  const [heldDate,      setHeldDate]      = useState<string | null>(null)
+  const [heldError,     setHeldError]     = useState(false)
+  const [zoneSheetOpen, setZoneSheetOpen] = useState(false)
+  const [totalsNotice,  setTotalsNotice]  = useState(false)
 
   // ── Score cards state (from DashboardTab) ───────────────────────
   const [todayScored,  setTodayScored]  = useState<TodayScored | null>(null)
@@ -1614,7 +1636,7 @@ function App() {
   const loadDay = useCallback(async (date: string) => {
     latestEntryDateRef.current = date
     const isNewDate = loadedDateRef.current !== date
-    if (isNewDate) setLoading(true)
+    if (isNewDate) { setLoading(true); setHeldDate(null) }
     try {
       const data = await fetchEntry(date)
       // A newer loadDay() call has since been made (rapid date-picker
@@ -1625,15 +1647,21 @@ function App() {
       // today when nothing is stored yet — the old `notes === ''` proxy for
       // "not stored" discarded a saved Day 1 reset on reload.
       const cd = (data.context as unknown as Record<string, unknown>).cycle_day
-      if (typeof cd === 'number') {
+      if (isNewDate) cycleEditedRef.current = false
+      if (cycleEditedRef.current) {
+        // Edited and not saved yet: keep it.
+      } else if (typeof cd === 'number') {
         setCycleDay(cd)
       } else if (date === todayStr()) {
         const derived = await fetchDeriveCycleDay()
         if (latestEntryDateRef.current !== date) return
-        if (derived != null) setCycleDay(derived)
+        if (derived != null && !cycleEditedRef.current) setCycleDay(derived)
       }
       loadedDateRef.current = date
-      setEntry(data)
+      // The same date again: sections edited but not saved stay as they are.
+      const saved = isNewDate ? null : savedEntryRef.current
+      savedEntryRef.current = data
+      setEntry(prev => keepUnsavedEdits(saved, prev, data))
     } catch (e) {
       console.error('Failed to load entry:', e)
     } finally {
@@ -1649,29 +1677,48 @@ function App() {
   // then move to the new today if the app was showing today and the local date
   // has changed. A date Julie navigated to is left alone.
   // Becoming visible also re-fetches the entry silently (no spinner). A plain
-  // window focus doesn't, so it can't discard edits that aren't saved yet.
-  useEffect(() => {
-    const onFocus = async (reload: boolean) => {
-      const today = localDate(await refreshTimeZone())
-      const before = knownTodayRef.current
-      const shown = latestEntryDateRef.current   // the date on screen
-      if (today !== before) {
-        knownTodayRef.current = today
-        setKnownToday(today)
-        setCurrentDate(d => (d === before ? today : d))
-        if (shown === before) return   // the date change loads the new day
+  // window focus doesn't. Also run after a time zone switch or undo.
+  // Unsaved edits are never dropped: the app then stays on their date and says
+  // so (heldDate), instead of moving to the new today.
+  const checkToday = useCallback(async (reload: boolean) => {
+    const today = localDate(await refreshTimeZone())
+    const before = knownTodayRef.current
+    const shown = latestEntryDateRef.current   // the date on screen
+    if (today !== before) {
+      knownTodayRef.current = today
+      setKnownToday(today)
+      if (shown === before) {
+        const unsaved = cycleEditedRef.current || openDraftsRef.current.size > 0
+          || hasUnsavedEdits(savedEntryRef.current, entryRef.current)
+        if (unsaved) { setHeldError(false); setHeldDate(before) }
+        else setCurrentDate(d => (d === before ? today : d))
+        return   // the date change loads the new day
       }
-      if (reload && shown) loadDay(shown)
     }
-    const onVisible = () => { if (document.visibilityState === 'visible') void onFocus(true) }
-    const onWindowFocus = () => void onFocus(false)
+    if (reload && shown) loadDay(shown)
+  }, [loadDay, refreshTimeZone])
+
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') void checkToday(true) }
+    const onWindowFocus = () => void checkToday(false)
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('focus', onWindowFocus)
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onWindowFocus)
     }
-  }, [loadDay, refreshTimeZone])
+  }, [checkToday])
+
+  // Runs a switch or undo, then the same check as on focus. The check also runs
+  // after an error, because the change may have been made all the same.
+  const changeTimeZone = async (change: () => Promise<ZoneChange>) => {
+    try {
+      const { recomputeFailed } = await change()
+      setTotalsNotice(recomputeFailed)
+    } finally {
+      await checkToday(false)
+    }
+  }
 
   // Check if yesterday's sleep needs completing
   useEffect(() => {
@@ -1830,6 +1877,8 @@ function App() {
         } as DailyEntry['context'],
       }
       await postEntry(entryToSave)
+      savedEntryRef.current = entry
+      cycleEditedRef.current = false
       // Recompute scores server-side (reads daily_nutrition_summary via service-role).
       fetch('/api/scores', {
         method: 'POST',
@@ -1844,6 +1893,17 @@ function App() {
       throw e
     } finally {
       setSaving(false)
+    }
+  }
+
+  // From the notice about unsaved edits: save them on their date, then move on.
+  const saveAndGoToToday = async () => {
+    setHeldError(false)
+    try {
+      await save('held')
+      setCurrentDate(todayStr())
+    } catch {
+      setHeldError(true)
     }
   }
 
@@ -2106,12 +2166,15 @@ function App() {
 
   const resetCycleDay = async () => {
     if (entry.date !== currentDate) return   // not loaded, as in save()
+    cycleEditedRef.current = true
     setCycleDay(1)
     const updated = { ...entry, context: { ...entry.context } }
     ;(updated.context as Record<string, unknown>).cycle_day = 1
     setEntry(updated as DailyEntry)
     try {
       await postEntry(updated as DailyEntry)
+      savedEntryRef.current = updated as DailyEntry
+      cycleEditedRef.current = false
     } catch (e) {
       console.error('Failed to save cycle reset:', e)
     }
@@ -2211,19 +2274,24 @@ function App() {
                       → today
                     </button>
                   )}
+                  <div>
+                    <button type="button" className="tz-label" onClick={() => setZoneSheetOpen(true)}>
+                      {cityName(timeZoneAt(periods, new Date()))} time
+                    </button>
+                  </div>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setCurrentDate(addDays(currentDate, 1))}
-                  disabled={isToday}
+                  disabled={currentDate >= todayStr()}
                   aria-label="Next day"
                   style={{
                     width: 36, height: 36,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    color: isToday ? 'rgba(255,255,255,0.35)' : 'white',
+                    color: currentDate >= todayStr() ? 'rgba(255,255,255,0.35)' : 'white',
                     background: 'none', border: 'none',
-                    cursor: isToday ? 'default' : 'pointer',
+                    cursor: currentDate >= todayStr() ? 'default' : 'pointer',
                     fontSize: 20,
                   }}
                 >
@@ -2245,6 +2313,49 @@ function App() {
                 {greeting}
               </div>
             </div>
+
+            {/* Time zone: the question, and what a switch left to say */}
+            {askZone && (
+              <TimeZoneBanner
+                key={askZone}
+                zone={askZone}
+                onSwitch={startsAt => changeTimeZone(() => switchZone(askZone, startsAt))}
+                onDismiss={dismissAsk}
+              />
+            )}
+            {heldDate === currentDate && !isToday && (
+              <div className="yesterday-prompt tz-banner" role="status">
+                <div className="tz-banner__text">Today is now {formatDate(todayStr(), todayStr())}</div>
+                <div className="tz-sheet__hint">
+                  You&apos;re still on {formatDate(currentDate, todayStr())}, because it has changes you haven&apos;t saved.
+                </div>
+                {heldError && <div className="tz-error" role="alert">Couldn&apos;t save. Try again.</div>}
+                <div className="tz-banner__actions">
+                  <button type="button" className="tz-button" onClick={saveAndGoToToday} disabled={saving}>
+                    {saving ? 'Saving…' : 'Save and go to today'}
+                  </button>
+                  <button type="button" className="tz-button tz-button--quiet" onClick={() => setHeldDate(null)} disabled={saving}>
+                    Stay here
+                  </button>
+                </div>
+              </div>
+            )}
+            {totalsNotice && (
+              <div className="yesterday-prompt tz-banner" role="status">
+                <div className="tz-banner__text">Time zone changed, but some daily totals couldn&apos;t be updated</div>
+                <div className="tz-sheet__hint">The last 7 days are recalculated once a day, so recent totals will correct themselves.</div>
+                <div className="tz-banner__actions">
+                  <button type="button" className="tz-button tz-button--quiet" onClick={() => setTotalsNotice(false)}>OK</button>
+                </div>
+              </div>
+            )}
+            {zoneSheetOpen && (
+              <TimeZoneSheet
+                onSwitch={(zone, startsAt) => changeTimeZone(() => switchZone(zone, startsAt, true))}
+                onUndo={() => changeTimeZone(undoZone)}
+                onClose={() => setZoneSheetOpen(false)}
+              />
+            )}
 
             {/* Yesterday sleep banner */}
             {showYesterday && !skipYesterday && (
@@ -2343,12 +2454,14 @@ function App() {
                   data={entry.training}
                   onChange={(training) => update({ training })}
                   onSave={() => save('training')}
+                  onDraftOpen={onDraftOpen}
                   saving={saving}
                   basalCalories={entry.basal_calories}
                   activeCalories={entry.active_calories}
                 />
                 <NutritionSection
                   currentDate={currentDate}
+                  onDraftOpen={onDraftOpen}
                   sessions={entry.training.sessions}
                   basalCalories={entry.basal_calories}
                   activeCalories={entry.active_calories}
@@ -2376,7 +2489,7 @@ function App() {
                   onChange={(context) => update({ context })}
                   onSave={() => save('context')}
                   onResetCycle={resetCycleDay}
-                  onCycleDayChange={setCycleDay}
+                  onCycleDayChange={d => { cycleEditedRef.current = true; setCycleDay(d) }}
                   saving={saving}
                   restingHrDaytime={entry.resting_hr_daytime}
                   walkingHrAvg={entry.walking_hr_avg}

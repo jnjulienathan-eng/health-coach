@@ -7,9 +7,8 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { addDays, localDate } from '@/lib/localTime'
-import { recomputeDailySummary } from '@/lib/nutrition'
-import { recomputeScores } from '@/lib/scores-server'
 import { fetchTimeZonePeriods } from '@/lib/timeZone'
+import { recomputeDays, type DayResult } from '@/lib/timeZoneChange'
 import { describe, ensureWebhookSubscriptions, isAuthorizedCron, syncOuraRecentDays, syncOuraWorkoutsRecentDays } from '@/lib/oura'
 
 export const dynamic = 'force-dynamic'
@@ -20,22 +19,10 @@ const SUMMARY_DAYS = 7
 
 // Oldest first, because scores read earlier days. Uses fetchTimeZonePeriods,
 // which throws: re-dating a week of meals on the Berlin fallback would do harm.
-async function recomputeRecentNutrition(): Promise<{ date: string; error?: string }[]> {
+async function recomputeRecentNutrition(): Promise<DayResult[]> {
   const periods = await fetchTimeZonePeriods()
   const today = localDate(periods)
-  const out: { date: string; error?: string }[] = []
-  for (let i = SUMMARY_DAYS - 1; i >= 0; i--) {
-    const date = addDays(today, -i)
-    try {
-      await recomputeDailySummary(date, periods)
-      await recomputeScores(date, periods)
-      out.push({ date })
-    } catch (e) {
-      console.error(`[oura/sync] nutrition recompute ${date} failed:`, describe(e))
-      out.push({ date, error: describe(e) })
-    }
-  }
-  return out
+  return recomputeDays(Array.from({ length: SUMMARY_DAYS }, (_, i) => addDays(today, i - SUMMARY_DAYS + 1)), periods)
 }
 
 export async function GET(req: NextRequest) {

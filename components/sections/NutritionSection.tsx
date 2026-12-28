@@ -15,6 +15,7 @@ interface Props {
   sessions?: TrainingSession[]
   basalCalories?: number | null
   activeCalories?: number | null
+  onDraftOpen?: (name: string, open: boolean) => void   // must be a stable function
 }
 
 // ─── API types ────────────────────────────────────────────────────────────
@@ -494,7 +495,7 @@ function MealCard({
 }
 
 // ─── Main component ──────────────────────────────────────────────────────
-export default function NutritionSection({ currentDate, sessions = [], basalCalories = null, activeCalories = null }: Props) {
+export default function NutritionSection({ currentDate, sessions = [], basalCalories = null, activeCalories = null, onDraftOpen }: Props) {
   const { periods } = useTimeZone()
   const [day, setDay] = useState<DayResponse | null>(null)
   const [loading, setLoading] = useState(false)
@@ -503,6 +504,12 @@ export default function NutritionSection({ currentDate, sessions = [], basalCalo
   const [loggerInitialScreen, setLoggerInitialScreen] = useState<'menu' | 'library'>('menu')
   const [editingMealId, setEditingMealId] = useState<string | null>(null)
   const [showTeeBreakdown, setShowTeeBreakdown] = useState(false)
+
+  // Tells the app that a meal is being logged.
+  useEffect(() => {
+    onDraftOpen?.('meal', showLogger)
+    return () => onDraftOpen?.('meal', false)
+  }, [onDraftOpen, showLogger])
 
   const todayTrainingKcal = sessions.reduce((sum, s) => sum + (s.active_calories ?? 0), 0)
   const targets = useMemo(() => computeNutritionTargets(todayTrainingKcal), [todayTrainingKcal])

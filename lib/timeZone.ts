@@ -5,7 +5,7 @@ import { supaAdmin } from './nutrition'
 import { parsePeriods, FALLBACK_TIME_ZONE, type TimeZonePeriod } from './localTime'
 
 // Supabase errors are plain objects; see CLAUDE.md.
-function describe(e: unknown): string {
+export function describe(e: unknown): string {
   if (e instanceof Error) return e.message
   if (e && typeof e === 'object') {
     const obj = e as Record<string, unknown>

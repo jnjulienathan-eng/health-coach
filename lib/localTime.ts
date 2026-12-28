@@ -41,6 +41,13 @@ function formatterFor(zone: string): Intl.DateTimeFormat {
   return f
 }
 
+// Whether a value is an IANA zone name this runtime knows. Intl also accepts
+// plain offsets ("+02:00"), which have no name and no summer time.
+export function isTimeZoneName(zone: unknown): zone is string {
+  if (typeof zone !== 'string' || !/^[A-Za-z]/.test(zone)) return false
+  try { formatterFor(zone); return true } catch { return false }
+}
+
 function pad(n: number): string { return String(n).padStart(2, '0') }
 
 function dateOf(p: LocalParts): string { return `${p.y}-${pad(p.m)}-${pad(p.d)}` }
@@ -65,7 +72,7 @@ export function zoneDate(zone: string, d: Date = new Date()): string {
 }
 
 // Offset from UTC in minutes at an instant (Berlin: 60 in winter, 120 in summer).
-function zoneOffsetMinutes(zone: string, ms: number): number {
+export function zoneOffsetMinutes(zone: string, ms: number): number {
   const p = zoneParts(zone, new Date(ms))
   const asUtc = Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s)
   return Math.round((asUtc - Math.floor(ms / 1000) * 1000) / 60_000)
@@ -190,10 +197,12 @@ export function localWallClockToUtc(periods: readonly TimeZonePeriod[], date: st
 }
 
 // The instant on local date `date` at the current time of day. Used to log a
-// meal on the date being viewed. On today's date this is `now` itself; for
-// another date the clock time is read in the zone in force on that date.
+// meal on the date being viewed. On today's date this is `now` itself; for an
+// earlier date the clock time is read in the zone in force on that date. A date
+// after today (still on screen just after switching zone westwards) is also
+// `now`: a meal is never logged in the future.
 export function atLocalDate(periods: readonly TimeZonePeriod[], date: string, now: Date = new Date()): Date {
-  if (localDate(periods, now) === date) return now
+  if (date >= localDate(periods, now)) return now
   return localWallClockToUtc(periods, date, clockTime(timeZoneAt(periods, now), now))
 }
 
