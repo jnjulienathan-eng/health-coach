@@ -79,7 +79,9 @@ describe('approving a connector', () => {
     expect(page).toContain('claude.ai')
     expect(page).toContain('Allow')
     expect(page).toContain('Cancel')
-    expect('GET' in decisionRoute).toBe(false)
+    const params = await request()
+    const back = decisionRoute.GET(new Request(`${HOST}/oauth/authorize/decision?${params}&decision=allow`))
+    expect(back.headers.get('location')).toBe(`/oauth/authorize?${params}&decision=allow`)
   })
 
   it('names the real host behind a misleading address', async () => {

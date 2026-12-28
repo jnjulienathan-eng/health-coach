@@ -15,6 +15,12 @@ function goTo(location: string) {
   return new Response(null, { status: 303, headers: { Location: location, 'Cache-Control': 'no-store' } })
 }
 
+// Reached only when the sign-in ended just before Allow: after signing in again
+// the browser comes back here. Show the approval page once more.
+export function GET(req: Request) {
+  return goTo(`/oauth/authorize${new URL(req.url).search}`)
+}
+
 export async function POST(req: Request) {
   // The session cookie isn't sent when another site posts here (SameSite=Lax).
   // This is a second lock on the same door.
