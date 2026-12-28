@@ -10,14 +10,21 @@
 // `typ` claim:
 //   - client : minted by /oauth/register, embeds the registered redirect_uris.
 //              Doubles as the client_id string itself — no client table needed.
-//   - code   : minted by /oauth/authorize, embeds the PKCE code_challenge and
+//   - code   : minted by /oauth/authorize/decision, embeds the PKCE code_challenge and
 //              the redirect_uri/client_id it was issued for. ~5 min expiry.
+//              Only after Julie taps Allow (app/oauth/authorize).
 //   - access : minted by /oauth/token, the bearer token for /api/mcp. ~1 year
 //              expiry (single user, self-hosted — long-lived by design).
+//
+// Codes and access tokens also carry a version, `ver`. Any other version, or
+// none, is refused: tokens from before the sign-in existed could be anyone's.
+// Raising TOKEN_VERSION cuts off every connector, which then has to be allowed
+// again. Client ids have no version, so registered clients can simply ask.
 
 import { SignJWT, jwtVerify, type JWTPayload } from 'jose'
 
 const ISSUER = 'bodycipher-mcp'
+const TOKEN_VERSION = 2
 const CODE_TTL = '5m'
 const ACCESS_TOKEN_TTL = '365d'
 export const ACCESS_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60
@@ -87,6 +94,7 @@ export async function verifyClientId(
 
 interface CodeClaims extends JWTPayload {
   typ: 'code'
+  ver: number
   client_id: string
   redirect_uri: string
   code_challenge: string
@@ -103,6 +111,7 @@ export async function signAuthorizationCode(params: {
 }): Promise<string> {
   const claims: CodeClaims = {
     typ: 'code',
+    ver: TOKEN_VERSION,
     client_id: params.clientId,
     redirect_uri: params.redirectUri,
     code_challenge: canonicalizeBase64Url(params.codeChallenge),
@@ -120,7 +129,7 @@ export async function signAuthorizationCode(params: {
 export async function verifyAuthorizationCode(code: string): Promise<CodeClaims | null> {
   try {
     const { payload } = await jwtVerify<CodeClaims>(code, secretKey(), { issuer: ISSUER })
-    if (payload.typ !== 'code') return null
+    if (payload.typ !== 'code' || payload.ver !== TOKEN_VERSION) return null
     return payload
   } catch {
     return null
@@ -131,6 +140,7 @@ export async function verifyAuthorizationCode(code: string): Promise<CodeClaims 
 
 interface AccessClaims extends JWTPayload {
   typ: 'access'
+  ver: number
   client_id: string
   resource?: string
   scope?: string
@@ -143,6 +153,7 @@ export async function signAccessToken(params: {
 }): Promise<string> {
   const claims: AccessClaims = {
     typ: 'access',
+    ver: TOKEN_VERSION,
     client_id: params.clientId,
     resource: params.resource,
     scope: params.scope,
@@ -159,7 +170,7 @@ export async function signAccessToken(params: {
 export async function verifyAccessToken(token: string): Promise<AccessClaims | null> {
   try {
     const { payload } = await jwtVerify<AccessClaims>(token, secretKey(), { issuer: ISSUER })
-    if (payload.typ !== 'access') return null
+    if (payload.typ !== 'access' || payload.ver !== TOKEN_VERSION) return null
     return payload
   } catch {
     return null

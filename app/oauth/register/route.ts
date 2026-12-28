@@ -4,8 +4,8 @@
 // registered redirect_uris (see signClientId in lib/mcp-auth.ts), so a
 // stateless /oauth/authorize can later verify a redirect_uri was actually
 // registered without looking anything up. Public client only (PKCE, no
-// client_secret) — this app has exactly one user, so any caller that can
-// register is already the intended caller.
+// client_secret). Anyone can register, and that gives them nothing: a code is
+// only issued once Julie is signed in and taps Allow (app/oauth/authorize).
 
 import { signClientId } from '@/lib/mcp-auth'
 
