@@ -1,6 +1,11 @@
 # BODYCIPHER
 _Single source of truth. Read at the start of every Claude Code session. Update at the end of every session._
-_Last updated: December 28, 2026 (Session 2 of 2: switching time zone, branch `feat/time-zone-switch`). When a device's clock differs from the app's current zone, the Today tab asks once whether to switch. One tap adds a row to `time_zone_periods` and every device follows. Nothing ever switches without a tap.
+_Last updated: December 28, 2026 (Login, session 1 of 2, branch `feat/login`). BodyCipher is now closed to everyone who isn't signed in: one password, one signed cookie per device, checked in one place (`proxy.ts`). See LOGIN.
+- **Connectors** need Julie's sign-in and an "Allow" tap. Every connector token issued before this is refused, so Claude has to be connected again once. See MCP SERVER → OAuth 2.1 layer.
+- **New variables:** `APP_PASSWORD` and `SESSION_SECRET`. Without them the app refuses everything except the routes with their own key.
+- **Still open:** tables the browser reaches directly through Supabase. That is session 2; the list is in BACKLOG.
+- **Tests:** 182 new, total 371. No migration._
+_Previous update: December 28, 2026 (Session 2 of 2: switching time zone, branch `feat/time-zone-switch`). When a device's clock differs from the app's current zone, the Today tab asks once whether to switch. One tap adds a row to `time_zone_periods` and every device follows. Nothing ever switches without a tap.
 - **New:** `POST` and `DELETE /api/time-zone`, the banner, the zone label under the date with its sheet, and undo. See TIME ZONE SWITCH.
 - **Unsaved edits are kept:** reloading a date no longer overwrites sections edited but not saved, and the app doesn't move to a new today while there are any. This also covers the ordinary midnight change and returning to the app.
 - **`atLocalDate()`** returns now for a date after today, so a meal can't be logged in the future just after switching westwards. The next-day arrow is disabled from today on.
@@ -169,6 +174,40 @@ See SCORING MODEL, Coach Tab and "Oura Ring sleep sync". Previous session: Oura 
 - **Never** use `new Date().getHours()`, `toLocaleTimeString()` without a zone, or `toISOString().slice(0, 10)` of "now" for a local date or time.
 **Sections:** `components/sections/` — SleepSection, TrainingSection, NutritionSection, HydrationSection, SupplementsSection, Glp1Section (+ named export `Glp1RefillCard`, not date-navigable), ContextSection
 **Other components:** `components/ExploreTab.tsx`, `components/DashboardTab.tsx` (not imported, preserved on disk), `components/HistoryTab.tsx` (not imported, preserved on disk), `components/GoalsTab.tsx` (not imported, preserved on disk), `components/SplashScreen.tsx`
+
+---
+
+## LOGIN (added Dec 28, 2026)
+
+One user, one password, one signed cookie per device. No accounts, no sign-up, nothing stored on the server.
+
+- **`proxy.ts`** runs before every page, route and file (no `matcher`). Without a valid session, pages redirect to `/login?next=…` and API routes return 401 `{"error":"signed_out"}`. Never add checks route by route.
+- **`lib/access.ts`** is the complete list of exceptions, matched by exact path and method. A new page or route is closed until it is added there. `proxy.test.ts` reads every page and route from disk and keeps its own copy of the list, so opening something takes a change in both.
+- **`lib/session.ts`**: an HS256 JWT in an httpOnly, Secure, SameSite=Lax cookie, `__Host-bodycipher-session`, valid 180 days and renewed at most once a day as the app is used. The key comes from `SESSION_SECRET` and `APP_PASSWORD` together: **changing the password signs every device out.** On localhost, and never on Vercel, the cookie is `bodycipher-local-session` without Secure, because Safari needs that.
+- **Fail closed:** if either variable is missing, or `APP_PASSWORD` is shorter than 16 characters, everything answers 503 except the routes with their own key and the MCP tools' internal calls. The server log says "LOCKED" and names the variable, never its value. Variables only apply to deployments made after they were set.
+- **Login page** `/login` (`LoginScreen`, `LoginForm`), `POST /api/login` (constant-time comparison, 1 second delay after a wrong password), `POST /api/logout`. `next` goes through `safeNext()` (`lib/safeNext.ts`): anything but a path on this site becomes `/`.
+- **Sign out** is at the very end of the Health Log tab (`SignOutButton`). It signs out that device only, and asks first if there are unsaved edits.
+- **Session ends while the app is open:** `TimeZoneProvider.refresh()` (on open and on focus) and loading or saving a day notice the 401 and show "You're signed out" (`SignedOutNotice`) over the app. Signing in happens inside the notice, so unsaved edits stay. A 401 never falls back to the saved time zones; `refresh()` then resolves with null.
+- **Notifications:** `SwRegister` only registers the service worker. The subscription is renewed by `App` (`renewSubscription()`), which only mounts when signed in. "Yes, taken" sends the cookie; if the device is signed out, a second notification says it wasn't saved.
+- **`noindex`** for the whole site: `X-Robots-Tag` in `next.config.ts` and `robots` in the root metadata.
+- **No limit on the number of tries** beyond the 1 second delay, so the password must be long and random.
+
+**Exceptions** (path, methods):
+
+| Path | Methods | Why |
+|---|---|---|
+| `/login` | GET, HEAD | sign-in page |
+| `/api/login` | POST | checks the password |
+| `/_next/static/…` | GET, HEAD | the build's own files; the only prefix |
+| `/favicon.ico`, `/apple-touch-icon.png`, `/manifest.json`, `/sw.js` | GET, HEAD | icons, manifest, service worker |
+| `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/api/mcp` | GET, OPTIONS | connector discovery |
+| `/oauth/register`, `/oauth/token` | POST, OPTIONS | connector sign-in; useless without an allowed code |
+| `/api/health-import` | POST | own key: `HEALTH_IMPORT_SECRET` |
+| `/api/cgm-import`, `/api/notifications/check-morning`, `/api/notifications/check-evening`, `/api/oura/sync`, `/api/oura/backfill` | GET | own key: `CRON_SECRET` |
+| `/api/oura/webhook` | GET, POST | own key: verification token, Oura's signature |
+| `/api/mcp` | GET, POST, DELETE | own key: connector token |
+
+**With the right `x-mcp-secret` instead of a session** (what the MCP tools call; an empty or unset `MCP_SECRET` never matches): `POST /api/nutrition/meal/quick-log`, `POST /api/nutrition/recipe/quick-import`, `GET` and `DELETE /api/nutrition/recipe`, `GET /api/nutrition/day`, `DELETE /api/nutrition/meal`.
 
 ---
 
@@ -844,9 +883,11 @@ Glucose stability expanded state (June 22, 2026):
 - `HEALTH_IMPORT_SECRET` — API key checked against `x-api-key` header on /api/health-import. Server-side only.
 - `VAPID_PUBLIC_KEY` — server-side only. Used by web-push when sending notifications in Sessions 2–3.
 - `VAPID_PRIVATE_KEY` — server-side only. Paired with VAPID_PUBLIC_KEY. Never expose client-side.
+- `APP_PASSWORD` — server-side only (added Dec 28, 2026). The sign-in password, at least 16 characters. Changing it signs every device out. See LOGIN.
+- `SESSION_SECRET` — server-side only (added Dec 28, 2026). Signs the session cookie together with `APP_PASSWORD`. Not related to `MCP_SECRET`.
 - `VAPID_EMAIL` — server-side only. Contact email passed to web-push setVapidDetails.
 - `NEXT_PUBLIC_VAPID_PUBLIC_KEY` — client-side. Same value as VAPID_PUBLIC_KEY. Read by SwRegister.tsx when calling pushManager.subscribe().
-- `MCP_SECRET` — server-side only. Dual purpose (see MCP SERVER section below): (1) the HS256 signing key for every JWT the OAuth 2.1 layer issues (client_id, authorization code, access token — inbound auth on `/api/mcp` is now bearer-token-only, the old inbound `x-mcp-secret` header check is removed); (2) still sent as the outbound `x-mcp-secret` header when the MCP tools call `/api/nutrition/meal/quick-log` and `/api/nutrition/recipe/quick-import` (unrelated, unchanged), and, since Nov 20, 2026, when the read/delete tools call `/api/nutrition/recipe`, `/api/nutrition/day` and `/api/nutrition/meal`. None of these routes checks it (see BACKLOG).
+- `MCP_SECRET` — server-side only. Dual purpose (see MCP SERVER section below): (1) the HS256 signing key for every JWT the OAuth 2.1 layer issues (client_id, authorization code, access token — inbound auth on `/api/mcp` is now bearer-token-only, the old inbound `x-mcp-secret` header check is removed); (2) still sent as the outbound `x-mcp-secret` header when the MCP tools call `/api/nutrition/meal/quick-log` and `/api/nutrition/recipe/quick-import` (unrelated, unchanged), and, since Nov 20, 2026, when the read/delete tools call `/api/nutrition/recipe`, `/api/nutrition/day` and `/api/nutrition/meal`. Since Dec 28, 2026 `proxy.ts` checks it on exactly those calls (see LOGIN). `log_meal` and `save_recipe` call production even from a preview, so Preview needs the same value as Production for them to work there.
 - `VERCEL_AUTOMATION_BYPASS_SECRET` — Vercel system environment variable, present on every deployment. Never write its value into any file in the repo.
   - **Why it exists:** preview deployments are protected by Vercel Authentication (Standard Protection). Opening a preview needs a Vercel login, and external callers (curl, claude.ai connectors) are redirected to the Vercel login page.
   - **Which secret it is:** two Protection Bypass for Automation secrets exist in Vercel (Settings → Deployment Protection): "test run Nutrition API" (added May 17, 2026) and "CGM connector testing" (added Sep 9, 2026). "CGM connector testing" is the one designated as `VERCEL_AUTOMATION_BYPASS_SECRET`, so every deployment already has it. No new secret and no redeploy are needed.
@@ -898,8 +939,8 @@ After every meal_log save, edit, or delete:
 | /api/nutrition/name-meal | POST | Anthropic Haiku. ingredient list → short meal name (max 40 chars). No DB write. Called by ScreenConfirm when mealName is empty. |
 | /api/nutrition/barcode | GET ?code= | Open Food Facts lookup. Null on not-found or sparse data. |
 | /api/nutrition/templates | GET/POST/PUT/DELETE | Data preserved. UI hidden. Do not surface to user. |
-| /api/nutrition/recipe/quick-import | POST | Create a macro-only recipe from per-serving macro values. Called by both the local stdio MCP server and the new remote MCP route (see MCP SERVER section below) with an `x-mcp-secret` header — this route itself does not yet verify the header (unchanged, out of scope for the remote-MCP session). Requires `ALTER TABLE recipes ADD COLUMN IF NOT EXISTS ingredients_text text` migration. |
-| /api/nutrition/meal/quick-log | POST | Log a meal directly from macros (MCP/Claude Desktop). Accepts: name, calories, protein, carbs, fat, fiber. Uses `logged_via = 'photo_estimate'`, sets `logged_at` to server timestamp, date computed with the 05:00 local boundary. Calls recomputeDailySummary + recomputeScores. No meal_log_items rows created. Added May 2026. Called with an `x-mcp-secret` header by both MCP callers (unchanged, out of scope for the remote-MCP session — this route itself does not yet verify the header). |
+| /api/nutrition/recipe/quick-import | POST | Create a macro-only recipe from per-serving macro values. Called by both the local stdio MCP server and the new remote MCP route (see MCP SERVER section below) with an `x-mcp-secret` header, which `proxy.ts` checks (see LOGIN). Requires `ALTER TABLE recipes ADD COLUMN IF NOT EXISTS ingredients_text text` migration. |
+| /api/nutrition/meal/quick-log | POST | Log a meal directly from macros (MCP/Claude Desktop). Accepts: name, calories, protein, carbs, fat, fiber. Uses `logged_via = 'photo_estimate'`, sets `logged_at` to server timestamp, date computed with the 05:00 local boundary. Calls recomputeDailySummary + recomputeScores. No meal_log_items rows created. Added May 2026. Called with an `x-mcp-secret` header by both MCP callers ; `proxy.ts` checks it (see LOGIN). |
 
 **ingredients_text display (added May 18, 2026):** `ingredients_text` (nullable text column on `recipes`) is now surfaced in the Library UI. GET /api/nutrition/recipe select includes `ingredients_text`. In the recipe card (list view): a single-line truncated preview renders below the macros row when `ingredients_text` is present and the recipe is not a draft. A chevron button (▼) at the card's right edge toggles an expanded detail section showing the full `ingredients_text` under an "Ingredients" label (`pre-wrap`, `--color-text-secondary`). Chevron rotates 180° when expanded. Only rendered when `ingredients_text` is non-null. In the recipe detail view (`ScreenRecipeBuilder`, opened via Edit): `ingredients_text` is threaded into `RecipeBuilderState` via `startEditRecipe` and rendered as a read-only `pre-wrap` block under a "INGREDIENTS" `FieldLabel`, above the save error and footer macros. Only rendered when non-null. Not editable — managed via the quick-import MCP route.
 
@@ -938,7 +979,7 @@ New meals: MealLogger sets `logged_at = atLocalDate(periods, currentDate)` — n
 - **Inbound auth:** bearer-token OAuth 2.1, via `withMcpAuth` from `mcp-handler` wrapping the handler returned by `createMcpHandler`. See "OAuth 2.1 layer" below. GET, POST, and DELETE are all routed through the same wrapped handler.
 - **Tools:** `log_meal` and `save_recipe`, ported field-for-field from the local server's Zod schemas and handler logic. Each tool still calls the existing internal routes directly via `fetch()` — same URLs (`https://health-coach-rho.vercel.app/api/nutrition/meal/quick-log` and `.../recipe/quick-import`), same outbound `x-mcp-secret` header (using `process.env.MCP_SECRET`), same success/error message wording. Deliberately not refactored into a shared internal function — both this route and the eventual Pi client are meant to go through the same tested HTTP API surface. **This outbound `x-mcp-secret` header (tools → internal quick-log/quick-import routes) is unrelated to the inbound OAuth layer below and is unchanged.**
 - **Local server status:** `~/Documents/Northstar/bodycipher-mcp` is **deprecated but preserved** on disk as a fallback until the remote route is verified working end-to-end (e.g. from an actual MCP client, not just curl). Do not delete or modify it.
-- **Not touched:** `/api/nutrition/meal/quick-log` and `/api/nutrition/recipe/quick-import` are unchanged — they still do not verify the `x-mcp-secret` header themselves (both MCP callers send it as a matter of convention, but neither destination route checks it). Adding that check is a separate future task, not part of this change.
+- **Not touched:** `/api/nutrition/meal/quick-log` and `/api/nutrition/recipe/quick-import` are unchanged — they do not verify the `x-mcp-secret` header themselves. Since Dec 28, 2026 `proxy.ts` does it for them (see LOGIN).
 
 ### OAuth 2.1 layer (added July 2026, branch feat/mcp-oauth)
 
@@ -947,19 +988,21 @@ Self-hosted, single-user, fully stateless OAuth 2.1 + PKCE in front of `/api/mcp
 - **`x-mcp-secret` header auth on `/api/mcp` is REMOVED as of this change.** The old static-header check (`withAuth` wrapper in the route) is replaced entirely by `withMcpAuth(mcpHandler, verifyBearerToken, { required: true })`. Desktop's `mcp-remote` config (which sent `x-mcp-secret`) will need to be reconfigured for OAuth separately — not done as part of this session.
 - **No persisted codes or tokens** — matches the Vercel serverless/stateless constraint. Every "code" and "token" is a signed JWT that carries everything needed to verify itself:
   - **`client_id`** (minted by `/oauth/register`) is itself a signed JWT embedding the registered `redirect_uris` array. No client table — verifying `client_id` at `/oauth/authorize` time just means verifying that JWT's signature and reading its embedded redirect URIs back out. No expiry (registration is permanent, single-user).
-  - **Authorization code** (minted by `/oauth/authorize`) is a signed JWT embedding `client_id`, `redirect_uri`, and the PKCE `code_challenge`. 5-minute expiry.
+  - **Authorization code** (minted by `/oauth/authorize/decision`, only on Allow) is a signed JWT embedding `client_id`, `redirect_uri`, and the PKCE `code_challenge`. 5-minute expiry.
   - **Access token** (minted by `/oauth/token`) is a signed JWT, ~1 year expiry (`ACCESS_TOKEN_TTL_SECONDS` in `lib/mcp-auth.ts`). No refresh-token grant — the long lifetime is the intended way this stays usable without persisted state.
   - **Known tradeoff:** because there's no server-side store of "used" codes, a code can be redeemed more than once within its 5-minute window provided the correct `code_verifier` is presented each time. Accepted deliberately given the no-storage constraint — exposure is narrow (5 min, bound to one client + redirect_uri + PKCE challenge).
-- **No consent screen:** `/oauth/authorize` validates `client_id`/`redirect_uri`/PKCE and immediately redirects with a code — no login form, no "Allow" click. Deliberate simplification appropriate only because there is exactly one user and the app is already private; the one thing still validated is that `redirect_uri` matches a URI actually returned by `/oauth/register` for that `client_id`, so a forged `client_id`/`redirect_uri` pair can't be used to redirect a code to an attacker-controlled URL.
+- **Sign-in and approval (Dec 28, 2026; until then there was no consent screen):** `/oauth/authorize` needs the session, then shows a page naming the site that will receive access (the host of `redirect_uri`) with Allow and Cancel. Only the Allow POST to `/oauth/authorize/decision` issues a code. Every check runs on the page and again on that POST (`lib/oauth-authorize.ts`), which also refuses other origins. The page can't be framed (`next.config.ts`). Anyone can register a client, so this page is what stops a prepared link from handing Julie's access to someone else.
+- **Token version (Dec 28, 2026):** codes and access tokens carry `ver` (`TOKEN_VERSION` in `lib/mcp-auth.ts`, now 2). Any other version, or none, is refused with a 401 and the `WWW-Authenticate` header that makes Claude start the sign-in again. Raising the number cuts off every connector. Client ids have no version and stay valid.
 - **Endpoints:**
   | Route | Method | Purpose |
   |---|---|---|
   | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/api/mcp` | GET | RFC 9728 protected resource metadata, served identically at both locations (see below). `resource` = `{origin}/api/mcp`, `authorization_servers` = `[{origin}]` (this app is its own AS). Built with `protectedResourceHandler` from `mcp-handler`. |
   | `/.well-known/oauth-authorization-server` | GET | RFC 8414 AS metadata. Hand-built (mcp-handler doesn't provide this side) — `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`. |
   | `/oauth/register` | POST | RFC 7591 dynamic client registration. Accepts any `redirect_uris`, returns a `client_id` JWT (see above). `token_endpoint_auth_method: "none"` — public client, no `client_secret`. |
-  | `/oauth/authorize` | GET | Validates `client_id`/`redirect_uri`/PKCE `code_challenge` (S256 only), immediately issues a code JWT, redirects to `redirect_uri` with `?code=...&state=...`. |
+  | `/oauth/authorize` | GET (page) | Needs the session. Validates `client_id`/`redirect_uri`/PKCE `code_challenge` (S256 only) and shows the approval page. Never issues a code. |
+  | `/oauth/authorize/decision` | POST | Needs the session. Repeats every check. Allow issues a code JWT and redirects to `redirect_uri` with `?code=...&state=...`; Cancel returns `error=access_denied`. GET goes back to the approval page. |
   | `/oauth/token` | POST | Verifies the code JWT, verifies `code_verifier` (SHA-256/S256) against the embedded `code_challenge`, issues the ~1-year access token JWT. Accepts `application/x-www-form-urlencoded` or JSON bodies. |
-- **Verification on `/api/mcp`:** `verifyBearerToken` in `lib/mcp-auth.ts` checks the bearer token's HS256 signature (against `MCP_SECRET`) and expiry, returning an `AuthInfo` (`token`, `clientId`, `scopes`, `expiresAt`) for `withMcpAuth`. Missing/invalid token → `401` with a `WWW-Authenticate: Bearer ... resource_metadata="..."` header, per spec.
+- **Verification on `/api/mcp`:** `verifyBearerToken` in `lib/mcp-auth.ts` checks the bearer token's HS256 signature (against `MCP_SECRET`), version and expiry, returning an `AuthInfo` (`token`, `clientId`, `scopes`, `expiresAt`) for `withMcpAuth`. Missing/invalid token → `401` with a `WWW-Authenticate: Bearer ... resource_metadata="..."` header, per spec.
 - **Dependency:** `jose@^6.2.3` added as a direct dependency (was already present transitively) — used for all JWT signing/verification. PKCE S256 hashing uses Web Crypto (`crypto.subtle.digest`), not Node's `crypto` module, so the code isn't tied to the Node runtime.
 - **Tested manually end-to-end** (register → authorize → token → `initialize`/`tools/list` call against `/api/mcp`) against a local dev server before this was pushed. Also verified: missing/garbage bearer tokens get `401`; a forged `redirect_uri` not present in the client's registration is rejected with `400` before any redirect happens; a wrong `code_verifier` is rejected with `invalid_grant`.
 
@@ -1653,9 +1696,29 @@ See Nutrition section above. Eight tables: food_items, meal_logs, meal_log_items
 
 ## BACKLOG
 
-### Pre-existing exposure — internal nutrition routes have no auth (flagged Nov 20, 2026, not fixed)
+### Login, session 2 — tables the browser reaches directly (open, flagged Dec 28, 2026)
 
-`/api/nutrition/meal/quick-log`, `/api/nutrition/recipe/quick-import`, and the `DELETE` handlers of `/api/nutrition/meal` and `/api/nutrition/recipe` verify neither `x-mcp-secret` nor any other auth. The MCP tools send `x-mcp-secret`, but nothing checks it, so anyone who knows the URLs can log, import or delete meals and recipes. Since Dec 28, 2026 the same is true of `POST` and `DELETE /api/time-zone`: anyone who knows the URL can switch or undo the time zone. This predates the MCP read/delete tools and was not changed by them. The fix needs care: the app's own UI calls the meal and recipe routes from the browser with no secret, so a plain header check there would break the UI.
+The login does not protect these. The anon key is in the app's public JavaScript, and Supabase answers it without passing `proxy.ts`.
+
+**Live calls, all on `biomarker_readings`** (`lib/db.ts` → called in `app/page.tsx`):
+
+| Function | `lib/db.ts` | `app/page.tsx` | |
+|---|---|---|---|
+| `getVo2SparklineData` | 569 | 1967, 1992 | read |
+| `getBodyCompositionData` | 598, 605, 613, 639 | 2018, 2043 | read |
+| `getVo2Rolling60DayAvg` | 726 | 1778 | read |
+| `saveVo2Reading` | 939 | 1989 | write |
+| `saveCardioReading` | 956 | 2079 | write |
+| `saveHba1cReading` | 968 | 2098 | write |
+| `saveBodyScanReading` | 993 | 2042 | write |
+
+**Dead code that would do the same if used again:** `components/GoalsTab.tsx:4`, `components/HistoryTab.tsx:4`, `components/DashboardTab.tsx:12` (`daily_entries`, `training_sessions`, `health_appointments`, `biomarker_readings`), and `loadGlp1Injections` / `logGlp1Injection` (`lib/db.ts` 523, 540, 550).
+
+**Check in Supabase as well:** any table without RLS, or with a policy or grant for `anon`, can be read with that key even if the app never does so. Notes in this file say that of `daily_entries`, `training_sessions`, `health_appointments` and `user_profiles`.
+
+### Resolved Dec 28, 2026 — routes had no auth
+
+Flagged Nov 20, 2026: the nutrition routes, and later `/api/time-zone`, answered anyone who knew the URL. In fact almost every route did. Closed by the login, see LOGIN.
 
 ### Correction (Sept 12, 2026, later same day) — LibreView connector is NOT broken; prior backlog entry was a false alarm from a flawed diagnostic
 
@@ -1717,7 +1780,7 @@ B. ✅ afternoon mode now returns non-null recovery field (one sentence on HRV v
 PWA foundation laid. Files created/changed:
 - `public/manifest.json` — PWA manifest (standalone display, dark bg, green theme)
 - `public/sw.js` — Service Worker: push event → showNotification; notificationclick → confirm POSTs /api/notifications/supplement-confirm, snooze closes notification
-- `components/SwRegister.tsx` — client component: registers SW on load; if already granted, calls subscribeAndSend. Exports `enableNotifications()` named function — must be called from a user gesture (iOS requirement). `app/page.tsx` calls it from the Enable Notifications button.
+- `components/SwRegister.tsx` — client component: registers SW on load. Since Dec 28, 2026 it no longer subscribes by itself: `App` calls `renewSubscription()` once signed in. Exports `enableNotifications()` named function — must be called from a user gesture (iOS requirement). `app/page.tsx` calls it from the Enable Notifications button.
 - `app/layout.tsx` — manifest wired into metadata; SwRegister rendered in body
 - `app/api/notifications/subscribe/route.ts` — POST handler, upserts into push_subscriptions
 - `package.json` — web-push ^3.6.7 added
