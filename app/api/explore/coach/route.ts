@@ -8,7 +8,9 @@
 // See BODYCIPHER.md → EXPLORE → Coach.
 
 import Anthropic from '@anthropic-ai/sdk'
-import { loadExploreData, todayBerlin } from '@/lib/explore/fetch'
+import { loadExploreData } from '@/lib/explore/fetch'
+import { localDate } from '@/lib/localTime'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 import { EXPLORE_VARIABLES, type ExploreVariable } from '@/lib/explore/series'
 import { MAX_SELECTED_VARIABLES } from '@/lib/explore/highlights'
 import { describe } from '@/lib/explore/tagsDb'
@@ -78,8 +80,9 @@ export async function POST(req: Request) {
     request = { type, selected, question: type === 'custom' ? question : undefined }
   }
 
-  // The window the chart showed; defaults to today (Berlin).
-  const today = todayBerlin()
+  // The window the chart showed; defaults to today (local date).
+  const periods = await loadTimeZonePeriods()
+  const today = localDate(periods)
   const endDate = typeof body.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.endDate) && body.endDate <= today
     ? body.endDate
     : today
@@ -92,7 +95,7 @@ export async function POST(req: Request) {
   const anthropic = new Anthropic({ apiKey })
 
   try {
-    const data = await loadExploreData(endDate)
+    const data = await loadExploreData(periods, endDate)
     const result = await runCoach(
       { db: supaAdmin(), callModel: (t, system, user) => callCoachModel(anthropic, t, system, user) },
       data, request,

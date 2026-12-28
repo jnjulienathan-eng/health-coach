@@ -7,7 +7,7 @@
 // and supaAdmin with a cookie-based client.
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js'
-import { berlinParts } from './berlinTime'
+import { localParts, localDayKey, DAY_START_HOUR, type TimeZonePeriod } from './localTime'
 
 // ─── Macro keys (canonical order: calories, protein, carbs, fat, fiber) ────
 export const MACRO_KEYS = ['calories', 'protein', 'carbs', 'fat', 'fiber'] as const
@@ -40,32 +40,21 @@ export function nutritionUserId(): string {
   return id
 }
 
-// ─── Day boundary (05:00 Europe/Berlin) ────────────────────────────────────
-// Berlin wall-clock conversion lives in lib/berlinTime.ts (re-exported here
-// for existing importers).
-const DAY_START_HOUR = 5
-export { berlinParts }
+// ─── Day boundary (05:00 local) ────────────────────────────────────────────
+// Local = the zone in force when the meal was eaten. `periods` is the time
+// zone timeline (lib/timeZone.ts → loadTimeZonePeriods); the conversion
+// itself lives in lib/localTime.ts.
 
-// Returns YYYY-MM-DD using the 05:00 Berlin day boundary.
-export function dayKeyFromTimestamp(isoTs: string): string {
-  const p = berlinParts(new Date(isoTs))
-  // If local time is before 05:00, the day belongs to the previous calendar date.
-  let y = p.y, m = p.m, d = p.d
-  if (p.h < DAY_START_HOUR) {
-    const prev = new Date(Date.UTC(y, m - 1, d))
-    prev.setUTCDate(prev.getUTCDate() - 1)
-    y = prev.getUTCFullYear()
-    m = prev.getUTCMonth() + 1
-    d = prev.getUTCDate()
-  }
-  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+// Returns YYYY-MM-DD using the 05:00 local day boundary.
+export function dayKeyFromTimestamp(periods: readonly TimeZonePeriod[], isoTs: string): string {
+  return localDayKey(periods, new Date(isoTs))
 }
 
-// Auto-generated meal name based on Berlin local hour.
+// Auto-generated meal name based on the local hour.
 // Morning 05:00–10:59, Afternoon 11:00–14:59, Evening 15:00–18:59,
 // Night 19:00–04:59.
-export function defaultMealName(isoTs: string): string {
-  const h = berlinParts(new Date(isoTs)).h
+export function defaultMealName(periods: readonly TimeZonePeriod[], isoTs: string): string {
+  const h = localParts(periods, new Date(isoTs)).h
   if (h >= DAY_START_HOUR && h < 11) return 'Morning meal'
   if (h >= 11 && h < 15) return 'Afternoon meal'
   if (h >= 15 && h < 19) return 'Evening meal'
@@ -87,11 +76,11 @@ export function macrosFor(nutrientsPer100g: Record<string, unknown> | null | und
 function round1(n: number): number { return Math.round(n * 10) / 10 }
 
 // ─── Recompute and upsert daily_nutrition_summary for one date ─────────────
-export async function recomputeDailySummary(date: string): Promise<void> {
+export async function recomputeDailySummary(date: string, periods: readonly TimeZonePeriod[]): Promise<void> {
   const supabase = supaAdmin()
   const userId = nutritionUserId()
 
-  // Query a broad UTC window so we capture every meal whose 05:00-Berlin
+  // Query a broad UTC window so we capture every meal whose 05:00-local
   // dayKey could land on `date`. Filter precisely in JS.
   const startUtc = new Date(`${date}T00:00:00Z`)
   startUtc.setUTCDate(startUtc.getUTCDate() - 1)
@@ -107,7 +96,7 @@ export async function recomputeDailySummary(date: string): Promise<void> {
 
   if (logsErr) throw logsErr
 
-  const dayLogs = (logs ?? []).filter(l => dayKeyFromTimestamp(l.logged_at as string) === date)
+  const dayLogs = (logs ?? []).filter(l => dayKeyFromTimestamp(periods, l.logged_at as string) === date)
 
   if (dayLogs.length === 0) {
     await supabase
@@ -173,7 +162,7 @@ export async function recomputeDailySummary(date: string): Promise<void> {
 }
 
 // ─── Meal peak-glucose lookup for one date (Outcome Score CGM component) ───
-// Counts that date's (05:00 Berlin boundary) meal_logs by whether a
+// Counts that date's (05:00 local boundary) meal_logs by whether a
 // peak_glucose_mmol value was entered, and how many exceed the spike
 // thresholds already used for the Today tab's "Meal Spikes Today" row
 // (7.5 mmol/L) and the locked Outcome Score CGM penalty band (8.5
@@ -186,7 +175,7 @@ export interface MealPeaksForDate {
   severeSpikeCount: number
 }
 
-export async function getMealPeaksForDate(date: string): Promise<MealPeaksForDate> {
+export async function getMealPeaksForDate(date: string, periods: readonly TimeZonePeriod[]): Promise<MealPeaksForDate> {
   const supabase = supaAdmin()
   const userId = nutritionUserId()
 
@@ -205,7 +194,7 @@ export async function getMealPeaksForDate(date: string): Promise<MealPeaksForDat
     .lt('logged_at', endUtc.toISOString())
   if (error) throw error
 
-  const dayLogs = (data ?? []).filter(l => dayKeyFromTimestamp(l.logged_at as string) === date)
+  const dayLogs = (data ?? []).filter(l => dayKeyFromTimestamp(periods, l.logged_at as string) === date)
   const peaks = dayLogs
     .map(l => l.peak_glucose_mmol as number | null)
     .filter((p): p is number => p != null)

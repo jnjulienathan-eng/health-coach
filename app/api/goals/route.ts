@@ -13,6 +13,7 @@
 
 import { NextResponse } from 'next/server'
 import { supaAdmin } from '@/lib/nutrition'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 import { getGoalsData } from '@/lib/db'
 
 // This handler takes no request params, so it's exactly the shape Next.js
@@ -23,7 +24,7 @@ export const revalidate = 0
 
 export async function GET() {
   try {
-    const data = await getGoalsData(supaAdmin())
+    const data = await getGoalsData(await loadTimeZonePeriods(), supaAdmin())
     return NextResponse.json(data)
   } catch (e) {
     console.error('GET /api/goals failed:', e instanceof Error ? e.message : JSON.stringify(e))

@@ -4,6 +4,8 @@ import { useState, useEffect } from 'react'
 import { getGoalsData, saveHealthAppointment, fetchHealthAppointments, seedDefaultAppointments, getVo2SparklineData, saveVo2Reading, saveCardioReading, fetch30DayHistory, getVo2Rolling60DayAvg } from '@/lib/db'
 import type { GoalsData, HealthAppointment, BiomarkerReading, DailyEntry } from '@/lib/types'
 import { scoreColor } from '@/lib/types'
+import { useTimeZone } from '@/components/TimeZoneProvider'
+import { localDate, localParts } from '@/lib/localTime'
 import { computeTrainingLoad, computeTrainingLoadHistory, computeDailyTSU } from '@/lib/trainingLoad'
 
 // ─── Helpers ──────────────────────────────────────────────────────
@@ -71,8 +73,7 @@ const GREETINGS = {
   ],
 }
 
-function getGreeting(): string {
-  const hour = new Date().getHours()
+function getGreeting(hour: number): string {
   let band: keyof typeof GREETINGS
   if (hour < 9) band = 'wakeup'
   else if (hour < 12) band = 'midmorning'
@@ -279,9 +280,10 @@ interface Props {
 }
 
 export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Props) {
+  const { periods } = useTimeZone()
   const [data,              setData]              = useState<GoalsData | null>(null)
   const [loading,           setLoading]           = useState(true)
-  const [greeting] = useState(() => getGreeting())
+  const [greeting] = useState(() => getGreeting(localParts(periods, new Date()).h))
   const [editingId,         setEditingId]         = useState<string | null>(null)
   const [editLastCompleted, setEditLastCompleted] = useState('')
   const [editNextDue,       setEditNextDue]       = useState('')
@@ -312,8 +314,8 @@ export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Pr
   const [cardioSaving,    setCardioSaving]    = useState(false)
 
   useEffect(() => {
-    getVo2Rolling60DayAvg().then(setVo2RollingAvg).catch(console.error)
-    getGoalsData()
+    getVo2Rolling60DayAvg(localDate(periods)).then(setVo2RollingAvg).catch(console.error)
+    getGoalsData(periods)
       .then(async d => {
         console.error('GoalsTab: getGoalsData returned, appointments.length=', d.appointments.length)
         // Seed default appointments on first load if table is empty
@@ -333,17 +335,17 @@ export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Pr
         setLoading(false)
       })
       .catch(e => { console.error('GoalsTab getGoalsData error:', JSON.stringify(e)); setLoading(false) })
-  }, [])
+  }, [periods])
 
   // Load 30-day history for Training Load computation
   useEffect(() => {
-    fetch30DayHistory()
+    fetch30DayHistory(periods)
       .then(entries => {
         setTrainingHistory(computeTrainingLoadHistory(entries))
         setTlResult(computeTrainingLoad(entries))
       })
       .catch(e => console.error('Training load history error:', e))
-  }, [])
+  }, [periods])
 
   // ── Derived values ─────────────────────────────────────────────
 
@@ -398,7 +400,7 @@ export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Pr
   }
 
   async function handleMarkDone(appt: HealthAppointment) {
-    const today = new Date().toISOString().split('T')[0]
+    const today = localDate(periods)
     const nextDue = appt.interval_months != null ? addMonths(today, appt.interval_months) : null
     setSaving(true)
     try {
@@ -444,7 +446,7 @@ export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Pr
     setVo2Expanded(true)
     if (!vo2SparklineLoaded) {
       try {
-        const sparkline = await getVo2SparklineData()
+        const sparkline = await getVo2SparklineData(localDate(periods))
         setVo2Sparkline(sparkline)
         setVo2SparklineLoaded(true)
       } catch (e) {
@@ -456,7 +458,7 @@ export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Pr
   function openVo2Entry(e: React.MouseEvent) {
     e.stopPropagation()
     setVo2EntryValue(vo2Max ? String(vo2Max.value) : '')
-    setVo2EntryDate(new Date().toISOString().split('T')[0])
+    setVo2EntryDate(localDate(periods))
     setVo2EntryOpen(true)
   }
 
@@ -468,8 +470,8 @@ export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Pr
     try {
       await saveVo2Reading(val, vo2EntryDate)
       const [fresh, sparkline] = await Promise.all([
-        getGoalsData(),
-        getVo2SparklineData(),
+        getGoalsData(periods),
+        getVo2SparklineData(localDate(periods)),
       ])
       setData(fresh)
       setVo2Sparkline(sparkline)
@@ -495,7 +497,7 @@ export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Pr
     e.stopPropagation()
     setCardioLdlValue(ldl ? String(ldl.value) : '')
     setCardioHdlValue(hdl ? String(hdl.value) : '')
-    setCardioEntryDate(new Date().toISOString().split('T')[0])
+    setCardioEntryDate(localDate(periods))
     setCardioEntryOpen(true)
     setCardioExpanded(true)
   }
@@ -508,7 +510,7 @@ export default function GoalsTab({ onNavigateDashboard, today, currentDate }: Pr
     setCardioSaving(true)
     try {
       await saveCardioReading(ldlN, hdlN, cardioEntryDate)
-      const fresh = await getGoalsData()
+      const fresh = await getGoalsData(periods)
       setData(fresh)
       setCardioEntryOpen(false)
     } catch (err) {

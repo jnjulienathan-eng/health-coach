@@ -44,7 +44,7 @@ const round2 = (x: number | null) => (x == null ? null : Math.round(x * 100) / 1
 
 // Raw value (or average of raw values) in display units, as the readout
 // shows it: ms / bpm / TSU / kcal as whole numbers, sleep as "h:mm", bedtime
-// as Berlin "HH:MM" (same converter as the route's display), load ratio to
+// as local "HH:MM" (same converter as the route's display), load ratio to
 // 2 decimals.
 function displayValue(v: ExploreVariable, value: number | null): number | string | null {
   if (value == null) return null

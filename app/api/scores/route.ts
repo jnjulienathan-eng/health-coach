@@ -9,6 +9,7 @@
 
 import { recomputeScores } from '@/lib/scores-server'
 import { supaAdmin, nutritionUserId } from '@/lib/nutrition'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 
 // This is the route that actually feeds the Today tab's visible Behavior/
 // Outcome Score numbers — force per-request execution, no caching at any
@@ -67,7 +68,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    await recomputeScores(date)
+    await recomputeScores(date, await loadTimeZonePeriods())
     return Response.json({ ok: true })
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e)

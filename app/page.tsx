@@ -17,49 +17,25 @@ import ExploreTab from '@/components/ExploreTab'
 import SplashScreen from '@/components/SplashScreen'
 import { enableNotifications } from '@/components/SwRegister'
 import { Syringe } from 'lucide-react'
-import { berlinDate } from '@/lib/berlinTime'
+import TimeZoneProvider, { useTimeZone } from '@/components/TimeZoneProvider'
+import { addDays, localDate, localHHMM, localParts, type TimeZonePeriod } from '@/lib/localTime'
 
 // ─── Date utilities ───────────────────────────────────────────────
-// Berlin calendar dates, not UTC: the UTC date lags Berlin's for the first
-// hour (winter) or two (summer) after Berlin midnight.
-function todayStr() {
-  return berlinDate()
-}
-
-function yesterdayStr() {
-  return shiftDay(todayStr(), -1)
-}
-
-function shiftDay(dateStr: string, delta: number) {
-  const d = new Date(dateStr + 'T00:00:00Z')
-  d.setUTCDate(d.getUTCDate() + delta)
-  return d.toISOString().split('T')[0]
-}
+// "Today" always comes from the time zone timeline (lib/localTime.ts), never
+// from the device's clock settings: see todayStr() inside App.
 
 // "today" / "yesterday" / a short date — for the CGM reading's "as of" label.
-// Takes a timestamptz string (cgm_readings.recorded_at). Compares Berlin
-// calendar dates (getTodayBerlin(), same technique used elsewhere in this
-// file and in NutritionSection.tsx), NOT the raw UTC date component of the
-// ISO string — cgm_readings' daily-average row is stamped to Berlin local
-// midnight, which Postgres/Supabase return as a UTC timestamp on the
-// *previous* UTC calendar date (Berlin is UTC+1/+2), so a plain
-// recordedAt.slice(0, 10) vs. todayStr()/yesterdayStr() (both UTC-based then)
-// comparison misclassified today's own reading as "yesterday" for most of
-// each Berlin day — the self-contradictory "Today's average so far · as of
-// yesterday" bug found in live testing.
-function formatAsOf(recordedAt: string) {
-  const dateOnly = new Date(recordedAt).toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' })
-  const todayBerlin = getTodayBerlin()
-  if (dateOnly === todayBerlin) return 'today'
-  if (dateOnly === shiftDay(todayBerlin, -1)) return 'yesterday'
+// Takes a timestamptz string (cgm_readings.recorded_at). Compares local
+// calendar dates, NOT the raw UTC date component of the ISO string —
+// cgm_readings' daily-average row is stamped to local midnight, which can be
+// a different UTC calendar date, so slicing the string once showed today's
+// own reading as "yesterday".
+function formatAsOf(periods: readonly TimeZonePeriod[], recordedAt: string) {
+  const dateOnly = localDate(periods, new Date(recordedAt))
+  const today = localDate(periods)
+  if (dateOnly === today) return 'today'
+  if (dateOnly === addDays(today, -1)) return 'yesterday'
   return new Date(dateOnly + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
-}
-
-// "HH:MM" in Berlin local time — for the Waking Glucose row's "as of" caption,
-// which needs the reading's exact time (it's a single nearest-match reading,
-// not a day-level value like Day Average's "today"/"yesterday").
-function formatBerlinTime(recordedAt: string) {
-  return new Date(recordedAt).toLocaleTimeString('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
 // Three-colour glucose threshold shared by the Glucose Stability card's
@@ -70,9 +46,9 @@ function glucoseColor(value: number): string {
   return 'var(--color-status-low)'
 }
 
-function formatDate(dateStr: string) {
+function formatDate(dateStr: string, today: string) {
   const d = new Date(dateStr + 'T00:00:00')
-  const isThisYear = d.getFullYear() === new Date().getFullYear()
+  const isThisYear = dateStr.slice(0, 4) === today.slice(0, 4)
   return d.toLocaleDateString('en-US', {
     weekday: 'long',
     month: 'short',
@@ -214,8 +190,7 @@ const GREETINGS = {
   ],
 }
 
-function getGreeting(): string {
-  const hour = new Date().getHours()
+function getGreeting(hour: number): string {
   let band: keyof typeof GREETINGS
   if (hour < 9) band = 'wakeup'
   else if (hour < 12) band = 'midmorning'
@@ -587,9 +562,9 @@ function pairCardioHistory(all: BiomarkerReading[]): { date: string; ratio: numb
   return pairs
 }
 
-function monthsSince(dateStr: string): number {
+function monthsSince(dateStr: string, todayStr: string): number {
   const d = new Date(dateStr + 'T00:00:00')
-  const now = new Date()
+  const now = new Date(todayStr + 'T00:00:00')
   return (now.getFullYear() - d.getFullYear()) * 12 + (now.getMonth() - d.getMonth())
 }
 
@@ -621,8 +596,8 @@ const VACC_LABELS: Record<string, string> = {
   typhoid:       'Typhoid',
 }
 
-function vaccinationStatus(appt: import('@/lib/types').HealthAppointment): { label: string; color: string } {
-  const today = new Date()
+function vaccinationStatus(appt: import('@/lib/types').HealthAppointment, todayStr: string): { label: string; color: string } {
+  const today = new Date(todayStr + 'T00:00:00')
   const month = today.getMonth() + 1
 
   // 1. Seasonal suppression for flu and covid_booster (months 4–9)
@@ -632,8 +607,7 @@ function vaccinationStatus(appt: import('@/lib/types').HealthAppointment): { lab
 
   if (appt.next_due_date) {
     const due = new Date(appt.next_due_date.includes('T') ? appt.next_due_date : appt.next_due_date + 'T00:00:00')
-    const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-    const diffDays = Math.round((due.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24))
+    const diffDays = Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
 
     // 2. Overdue
     if (diffDays < 0) return { label: 'Overdue', color: 'var(--color-status-low)' }
@@ -698,10 +672,6 @@ function fmtApptDate(s: string | null): string {
 
 function formatHeroDate(d: Date): string {
   return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' })
-}
-
-function getTodayBerlin(): string {
-  return berlinDate()
 }
 
 function calcDaysRemaining(todayStr: string, dueDate: Date): number {
@@ -1154,9 +1124,9 @@ function BarChart2T({ data, target, targetLabel }: { data: Bar2TData[]; target: 
 
 // ─── History helpers (copied from HistoryTab) ─────────────────────
 
-function historyFormatDate(dateStr: string): string {
+function historyFormatDate(dateStr: string, today: string): string {
   const d = new Date(dateStr + 'T00:00:00')
-  const isThisYear = d.getFullYear() === new Date().getFullYear()
+  const isThisYear = dateStr.slice(0, 4) === today.slice(0, 4)
   return d.toLocaleDateString('en-US', {
     weekday: 'short',
     month:   'short',
@@ -1292,6 +1262,7 @@ function EntryDetail({ entry }: { entry: DailyEntry }) {
 }
 
 function HistoryRow({ entry, onSelectDate }: { entry: DailyEntry; onSelectDate: (date: string) => void }) {
+  const { periods } = useTimeZone()
   const [expanded, setExpanded] = useState(false)
 
   const bScore = behaviorScore(entry)
@@ -1310,7 +1281,7 @@ function HistoryRow({ entry, onSelectDate }: { entry: DailyEntry; onSelectDate: 
       >
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--color-text-primary)', lineHeight: 1.2 }}>
-            {historyFormatDate(entry.date)}
+            {historyFormatDate(entry.date, localDate(periods))}
           </div>
           {sessionIcons.length > 0 && (
             <div style={{ fontSize: 16, marginTop: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -1458,8 +1429,8 @@ async function fetchWakingCgmReading(date: string): Promise<CgmReading | null> {
   return data.reading
 }
 
-// Low Events Today (Glucose Stability card) — real "today" (Europe/Berlin
-// midnight-to-midnight), not the currently-navigated date. See
+// Low Events Today (Glucose Stability card) — real "today" (05:00
+// local boundary), not the currently-navigated date. See
 // /api/cgm/low-events-today, lib/db.ts → getLowEventsToday.
 async function fetchLowEventsToday(): Promise<number> {
   const res = await fetch('/api/cgm/low-events-today', { cache: 'no-store' })
@@ -1468,11 +1439,11 @@ async function fetchLowEventsToday(): Promise<number> {
   return data.count
 }
 
-// Meal Spikes Today (Glucose Stability card) — count of today's (Europe/Berlin,
-// 05:00 boundary) logged meals with peak_glucose_mmol > 7.5. Reuses the
+// Meal Spikes Today (Glucose Stability card) — count of today's (05:00
+// local boundary) logged meals with peak_glucose_mmol > 7.5. Reuses the
 // existing /api/nutrition/day?date= route rather than a new query.
-async function fetchMealSpikesToday(): Promise<number> {
-  const res = await fetch(`/api/nutrition/day?date=${getTodayBerlin()}`, { cache: 'no-store' })
+async function fetchMealSpikesToday(today: string): Promise<number> {
+  const res = await fetch(`/api/nutrition/day?date=${today}`, { cache: 'no-store' })
   if (!res.ok) throw new Error(`Failed to load today's meals: ${res.status}`)
   const data = await res.json() as { meals: Array<{ peak_glucose_mmol: number | null }> }
   return data.meals.filter(m => m.peak_glucose_mmol != null && m.peak_glucose_mmol > 7.5).length
@@ -1512,17 +1483,36 @@ async function saveHealthAppointment(data: {
 }
 
 // ─── Main app ─────────────────────────────────────────────────────
-export default function App() {
-  const [showSplash,    setShowSplash]    = useState(true)
+// The splash sits outside TimeZoneProvider, so it shows at once while the time
+// zones load behind it; App only mounts when they're known.
+export default function Page() {
+  const [showSplash, setShowSplash] = useState(true)
+  return (
+    <>
+      {showSplash && <SplashScreen onDismiss={() => setShowSplash(false)} />}
+      <TimeZoneProvider>
+        <App />
+      </TimeZoneProvider>
+    </>
+  )
+}
+
+function App() {
+  const { periods, refresh: refreshTimeZone } = useTimeZone()
+  const todayStr = useCallback(() => localDate(periods), [periods])
   const [activeTab,     setActiveTab]     = useState<Tab>('today')
-  const [currentDate,   setCurrentDate]   = useState(todayStr())
-  const [entry,         setEntry]         = useState<DailyEntry>(emptyEntry(todayStr()))
+  const [currentDate,   setCurrentDate]   = useState(todayStr)
+  const [entry,         setEntry]         = useState<DailyEntry>(() => emptyEntry(todayStr()))
   const [loading,       setLoading]       = useState(false)
   const [saving,        setSaving]        = useState(false)
   const [savedSection,  setSavedSection]  = useState<string | null>(null)
   const [cycleDay,      setCycleDay]      = useState<number | null>(null)
   const [showYesterday, setShowYesterday] = useState(false)
   const [skipYesterday, setSkipYesterday] = useState(false)
+  // The local date the app last took to be today. Compared on focus to spot a
+  // new day, or a time zone change, since then.
+  const [knownToday,    setKnownToday]    = useState(todayStr)
+  const knownTodayRef = useRef(knownToday)
   const loadedDateRef = useRef<string | null>(null)
   // Tracks the date the most recent loadDay() call was asked to load — lets a
   // slow, out-of-order response for an earlier navigation detect that a newer
@@ -1540,7 +1530,7 @@ export default function App() {
   // ── Goals data + VO2 state (from GoalsTab) ───────────────────────
   const seededAppointmentsRef = useRef(false)
   const [goalsData,            setGoalsData]            = useState<GoalsData | null>(null)
-  const [greeting]                                       = useState(() => getGreeting())
+  const [greeting]                                       = useState(() => getGreeting(localParts(periods, new Date()).h))
   const [vo2RollingAvg,        setVo2RollingAvg]        = useState<number | null>(null)
   const [vo2Expanded,          setVo2Expanded]          = useState(false)
   const [vo2Sparkline,         setVo2Sparkline]         = useState<BiomarkerReading[]>([])
@@ -1649,30 +1639,48 @@ export default function App() {
     } finally {
       if (isNewDate) setLoading(false)
     }
-  }, [])
+  }, [todayStr])
 
   useEffect(() => {
     loadDay(currentDate)
   }, [currentDate, loadDay])
 
-  // Silent re-fetch when the browser tab / app regains focus.
-  // loadDay is a no-op loader (no spinner) when currentDate is already loaded.
+  // When the browser tab / app regains focus: re-read the time zones first,
+  // then move to the new today if the app was showing today and the local date
+  // has changed. A date Julie navigated to is left alone.
+  // Becoming visible also re-fetches the entry silently (no spinner). A plain
+  // window focus doesn't, so it can't discard edits that aren't saved yet.
   useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') loadDay(currentDate)
+    const onFocus = async (reload: boolean) => {
+      const today = localDate(await refreshTimeZone())
+      const before = knownTodayRef.current
+      const shown = latestEntryDateRef.current   // the date on screen
+      if (today !== before) {
+        knownTodayRef.current = today
+        setKnownToday(today)
+        setCurrentDate(d => (d === before ? today : d))
+        if (shown === before) return   // the date change loads the new day
+      }
+      if (reload && shown) loadDay(shown)
     }
+    const onVisible = () => { if (document.visibilityState === 'visible') void onFocus(true) }
+    const onWindowFocus = () => void onFocus(false)
     document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [currentDate, loadDay])
+    window.addEventListener('focus', onWindowFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onWindowFocus)
+    }
+  }, [loadDay, refreshTimeZone])
 
   // Check if yesterday's sleep needs completing
   useEffect(() => {
     if (skipYesterday) return
-    const yesterday = yesterdayStr()
+    const yesterday = addDays(todayStr(), -1)
     fetchSleepLogged(yesterday).then((logged) => {
       setShowYesterday(!logged)
     })
-  }, [skipYesterday, savedSection])
+  }, [skipYesterday, savedSection, todayStr, knownToday])
 
   // Load recent entries + scores for Today tab score cards (from DashboardTab)
   useEffect(() => {
@@ -1695,7 +1703,7 @@ export default function App() {
         setDashEntries(recent)
         setTodayScored(scored)
         // Build a map keyed by plain YYYY-MM-DD string — no new Date() conversion so
-        // there is no UTC-vs-Berlin timezone shift on the most-recent entries.
+        // there is no timezone shift on the most-recent entries.
         const nutMap: Record<string, { protein: number | null; fiber: number | null }> = {}
         for (const row of nutRows) {
           nutMap[row.date.slice(0, 10)] = { protein: row.protein, fiber: row.fiber }
@@ -1704,11 +1712,11 @@ export default function App() {
       })
       .catch(e => { if (!cancelled) console.error(e) })
     return () => { cancelled = true }
-  }, [currentDate])
+  }, [currentDate, periods])
 
   // Load goals data for long-term goals + health calendar (from GoalsTab)
   useEffect(() => {
-    getVo2Rolling60DayAvg().then(setVo2RollingAvg).catch(console.error)
+    getVo2Rolling60DayAvg(todayStr()).then(setVo2RollingAvg).catch(console.error)
     fetchGoalsData()
       .then(async d => {
         if (d.appointments.length === 0 && !seededAppointmentsRef.current) {
@@ -1724,10 +1732,14 @@ export default function App() {
         setGoalsData(d)
       })
       .catch(e => console.error('Goals data load error:', e))
+  }, [todayStr, knownToday])
+
+  // Glucose rows that always show the real today: reloaded on a new local day.
+  useEffect(() => {
     fetchLatestCgmReading('GlucosePhone').then(setDayAverageReading).catch(e => console.error('CGM reading load error:', e))
-    fetchMealSpikesToday().then(setMealSpikesToday).catch(e => console.error('Meal spikes load error:', e))
+    fetchMealSpikesToday(todayStr()).then(setMealSpikesToday).catch(e => console.error('Meal spikes load error:', e))
     fetchLowEventsToday().then(setLowEventsToday).catch(e => console.error('Low events load error:', e))
-  }, [])
+  }, [todayStr, knownToday])
 
   // Wearing CGM toggle (Glucose Stability card) — persisted on
   // user_profiles.wearing_cgm. Loaded once on mount; cgmEnabledLoaded gates
@@ -1807,6 +1819,8 @@ export default function App() {
   const save = async (sectionName: string) => {
     setSaving(true)
     try {
+      // If the new day failed to load, `entry` is still the previous one.
+      if (entry.date !== currentDate) throw new Error(`entry for ${currentDate} is not loaded`)
       const entryToSave: DailyEntry = {
         ...entry,
         context: {
@@ -1826,7 +1840,7 @@ export default function App() {
       setSavedSection(sectionName)
       setTimeout(() => setSavedSection(null), 2000)
     } catch (e) {
-      console.error('Failed to save:', JSON.stringify(e))
+      console.error('Failed to save:', e instanceof Error ? e.message : JSON.stringify(e))
       throw e
     } finally {
       setSaving(false)
@@ -1878,7 +1892,7 @@ export default function App() {
     setVo2Expanded(true)
     if (!vo2SparklineLoaded) {
       try {
-        const sparkline = await getVo2SparklineData()
+        const sparkline = await getVo2SparklineData(todayStr())
         setVo2Sparkline(sparkline)
         setVo2SparklineLoaded(true)
       } catch (e) {
@@ -1903,7 +1917,7 @@ export default function App() {
       await saveVo2Reading(val, vo2EntryDate)
       const [fresh, sparkline] = await Promise.all([
         fetchGoalsData(),
-        getVo2SparklineData(),
+        getVo2SparklineData(todayStr()),
       ])
       setGoalsData(fresh)
       setVo2Sparkline(sparkline)
@@ -1929,7 +1943,7 @@ export default function App() {
     setBodyCompExpanded(true)
     if (!bodyCompLoaded) {
       try {
-        const data = await getBodyCompositionData()
+        const data = await getBodyCompositionData(todayStr())
         setBodyComp(data)
         setBodyCompLoaded(true)
       } catch (e) {
@@ -1954,7 +1968,7 @@ export default function App() {
     setMuscleError(null)
     try {
       await saveBodyScanReading('smm_kg', val, 'kg', d)
-      const fresh = await getBodyCompositionData()
+      const fresh = await getBodyCompositionData(todayStr())
       setBodyComp(fresh)
       setMuscleEditOpen(false)
       setMuscleEditValue('')
@@ -2023,8 +2037,7 @@ export default function App() {
   }
 
   // ── Health Calendar derived values (from GoalsTab) ───────────────
-  const now = new Date()
-  const fourMonthsOut = new Date(now)
+  const fourMonthsOut = new Date(todayStr() + 'T00:00:00')
   fourMonthsOut.setMonth(fourMonthsOut.getMonth() + 4)
 
   const allAppts = [...(goalsData?.appointments ?? [])]
@@ -2092,6 +2105,7 @@ export default function App() {
   }
 
   const resetCycleDay = async () => {
+    if (entry.date !== currentDate) return   // not loaded, as in save()
     setCycleDay(1)
     const updated = { ...entry, context: { ...entry.context } }
     ;(updated.context as Record<string, unknown>).cycle_day = 1
@@ -2108,8 +2122,6 @@ export default function App() {
       className="min-h-screen"
       style={{ background: 'var(--color-bg)', paddingBottom: 'calc(72px + env(safe-area-inset-bottom))' }}
     >
-      {showSplash && <SplashScreen onDismiss={() => setShowSplash(false)} />}
-
       {/* ── Content ────────────────────────────────────────────── */}
       <main
         className="mx-auto w-full"
@@ -2158,7 +2170,7 @@ export default function App() {
               >
                 <button
                   type="button"
-                  onClick={() => setCurrentDate(shiftDay(currentDate, -1))}
+                  onClick={() => setCurrentDate(addDays(currentDate, -1))}
                   aria-label="Previous day"
                   style={{
                     width: 36, height: 36,
@@ -2180,7 +2192,7 @@ export default function App() {
                       letterSpacing: '-0.01em',
                     }}
                   >
-                    {formatDate(currentDate)}
+                    {formatDate(currentDate, todayStr())}
                   </div>
                   {!isToday && (
                     <button
@@ -2203,7 +2215,7 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => setCurrentDate(shiftDay(currentDate, 1))}
+                  onClick={() => setCurrentDate(addDays(currentDate, 1))}
                   disabled={isToday}
                   aria-label="Next day"
                   style={{
@@ -2242,14 +2254,14 @@ export default function App() {
                     Complete yesterday&apos;s sleep
                   </div>
                   <div className="text-hint" style={{ marginTop: 2 }}>
-                    Log last night&apos;s data to close out {formatDate(yesterdayStr())}
+                    Log last night&apos;s data to close out {formatDate(addDays(todayStr(), -1), todayStr())}
                   </div>
                 </div>
                 <div className="flex items-center gap-2" style={{ flexShrink: 0, marginLeft: 12 }}>
                   <button
                     type="button"
                     onClick={() => {
-                      setCurrentDate(yesterdayStr())
+                      setCurrentDate(addDays(todayStr(), -1))
                     }}
                     style={{
                       padding: '6px 14px',
@@ -2915,7 +2927,7 @@ export default function App() {
               const hdlMarker  = hdlBandI >= 0 ? HDL_BAND_COLORS[hdlBandI] : 'var(--color-text-dim)'
               const dates      = [ldl?.recorded_on, hdl?.recorded_on].filter((d): d is string => !!d).sort()
               const mostRecent = dates.length ? dates[dates.length - 1] : null
-              const overdue    = mostRecent ? monthsSince(mostRecent) > 6 : false
+              const overdue    = mostRecent ? monthsSince(mostRecent, todayStr()) > 6 : false
               const ratioHistory = pairCardioHistory(goalsData?.biomarkers ?? [])
 
               return (
@@ -3384,7 +3396,7 @@ export default function App() {
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--color-text-dim)', marginTop: 3 }}>
                         {cgmEnabled && wakingCgmReading != null
-                          ? `Waking reading · as of ${formatBerlinTime(wakingCgmReading.recorded_at)}`
+                          ? `Waking reading · as of ${localHHMM(periods, new Date(wakingCgmReading.recorded_at))}`
                           : 'No CGM data'}
                       </div>
                     </div>
@@ -3415,7 +3427,7 @@ export default function App() {
                         <div style={{ fontSize: 11.5, color: 'var(--color-text-dim)', marginTop: 3 }}>
                           {dayAverageReading != null
                             ? (() => {
-                                const asOf = formatAsOf(dayAverageReading.recorded_at)
+                                const asOf = formatAsOf(periods, dayAverageReading.recorded_at)
                                 return asOf === 'today'
                                   ? `Today's average so far · as of ${asOf}`
                                   : `Full-day average · ${asOf}`
@@ -3438,7 +3450,7 @@ export default function App() {
 
                   {/* Row 3 — Meal Spikes Today. Always renders regardless of the
                       CGM toggle. Sourced from the existing /api/nutrition/day?date=
-                      response (05:00 Europe/Berlin boundary), not a new query. */}
+                      response (05:00 local boundary), not a new query. */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 13, borderBottom: '1px solid var(--color-border-subtle)' }}>
                     <div>
                       <div style={{ fontSize: 'var(--fs-label)', fontWeight: 'var(--fw-label-bold)', letterSpacing: 'var(--ls-label-bold)', textTransform: 'uppercase', color: 'var(--color-text-muted)' }}>
@@ -3453,8 +3465,8 @@ export default function App() {
                     </span>
                   </div>
 
-                  {/* Row 4 — Low Events Today. Counts real "today" (Europe/Berlin
-                      midnight-to-midnight) LibreView readings below 3.9 mmol/L —
+                  {/* Row 4 — Low Events Today. Counts real "today" (05:00 local
+                      boundary) LibreView readings below 3.9 mmol/L —
                       see lib/db.ts → getLowEventsToday. Not date-navigated, same
                       always-live pattern as Day Average. Gated by the CGM toggle. */}
                   {cgmEnabled && (
@@ -3625,10 +3637,8 @@ export default function App() {
 
             {/* Hero card */}
             {(() => {
-              const todayBerlin = getTodayBerlin()
-              const cutoff = new Date(todayBerlin + 'T00:00:00')
-              cutoff.setDate(cutoff.getDate() + 42)
-              const cutoffStr = cutoff.toISOString().slice(0, 10)
+              const today = todayStr()
+              const cutoffStr = addDays(today, 42)
 
               const upcomingItems = [...allAppts, ...vaccList]
                 .filter(a => a.next_due_date && a.next_due_date.slice(0, 10) <= cutoffStr)
@@ -3953,7 +3963,7 @@ export default function App() {
                 </div>
                 {vaccList.map(vacc => {
                   const isEditing = editingId === vacc.id
-                  const status = vaccinationStatus(vacc)
+                  const status = vaccinationStatus(vacc, todayStr())
                   const vaccName = VACC_LABELS[vacc.appointment_type] ?? vacc.appointment_type
                   return (
                     <div

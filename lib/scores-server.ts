@@ -6,8 +6,10 @@ import { rowToEntry, loadSessionsForDates, getHrvRolling28DayMedian, getBedtimeR
 import { supaAdmin, nutritionUserId, getMealPeaksForDate } from './nutrition'
 import { behaviorScore, outcomeScore } from './scores'
 import type { NutritionSummaryForScore, CgmScoreInput } from './scores'
+import type { TimeZonePeriod } from './localTime'
 
-export async function recomputeScores(date: string): Promise<void> {
+// periods: the time zone timeline, for the waking glucose and meal peak lookups.
+export async function recomputeScores(date: string, periods: readonly TimeZonePeriod[]): Promise<void> {
   const adminClient = supaAdmin()
   const nutUserId   = nutritionUserId()
 
@@ -58,7 +60,7 @@ export async function recomputeScores(date: string): Promise<void> {
   let fastingMmol: number | null = null
   if (entry.sleep.wake_time) {
     try {
-      const reading = await getNearestCgmReading(date, entry.sleep.wake_time, adminClient)
+      const reading = await getNearestCgmReading(date, entry.sleep.wake_time, periods, adminClient)
       fastingMmol = reading?.value_mmol ?? null
     } catch (e) {
       console.error('recomputeScores getNearestCgmReading error:', e instanceof Error ? e.message : JSON.stringify(e))
@@ -66,7 +68,7 @@ export async function recomputeScores(date: string): Promise<void> {
   }
   let mealPeaks = { peaksLoggedCount: 0, spikeCount: 0, severeSpikeCount: 0 }
   try {
-    mealPeaks = await getMealPeaksForDate(date)
+    mealPeaks = await getMealPeaksForDate(date, periods)
   } catch (e) {
     console.error('recomputeScores getMealPeaksForDate error:', e instanceof Error ? e.message : JSON.stringify(e))
   }

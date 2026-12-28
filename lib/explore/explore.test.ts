@@ -8,6 +8,9 @@ import { robustZ, normaliseExplore, MAD_SCALE, MEAN_AD_SCALE, BASELINE_WINDOW_DA
 import { computeHighlights, OUTLIER_Z, COINCIDENCE_Z } from './highlights'
 import { rollingAverage, findStretches } from './trends'
 import { mealLoadFromRow } from './meals'
+import type { TimeZonePeriod } from '../localTime'
+
+const BERLIN: TimeZonePeriod[] = [{ starts_at: '2000-01-01T00:00:00Z', time_zone: 'Europe/Berlin' }]
 
 function emptySeries(): ExploreSeries {
   return Object.fromEntries(EXPLORE_VARIABLES.map(v => [v, {}])) as ExploreSeries
@@ -33,12 +36,12 @@ describe('variable encoding', () => {
   })
 
   it('night bedtime: 12:00 or later is the evening before the wake date', () => {
-    expect(nightBedtime('2026-07-11', '21:30')!.toISOString()).toBe('2026-07-10T19:30:00.000Z')
-    expect(nightBedtime('2026-07-11', '00:30')!.toISOString()).toBe('2026-07-10T22:30:00.000Z')
-    expect(nightBedtime('2026-07-11', 'xx')).toBeNull()
+    expect(nightBedtime(BERLIN, '2026-07-11', '21:30')!.toISOString()).toBe('2026-07-10T19:30:00.000Z')
+    expect(nightBedtime(BERLIN, '2026-07-11', '00:30')!.toISOString()).toBe('2026-07-10T22:30:00.000Z')
+    expect(nightBedtime(BERLIN, '2026-07-11', 'xx')).toBeNull()
   })
 
-  it('formats encoded minutes back to Berlin HH:MM', () => {
+  it('formats encoded minutes back to local HH:MM', () => {
     expect(bedtimeMinutesToHHMM(690)).toBe('23:30')
     expect(bedtimeMinutesToHHMM(735)).toBe('00:15')
   })
@@ -46,7 +49,7 @@ describe('variable encoding', () => {
 
 describe('buildExploreSeries', () => {
   it('shifts training_stress to D+1 and leaves load_ratio unshifted', () => {
-    const s = buildExploreSeries([entryWithSession('2026-07-10', 60, 10)], [])
+    const s = buildExploreSeries([entryWithSession('2026-07-10', 60, 10)], [], BERLIN)
     expect(s.training_stress['2026-07-11']).toBe(50) // 60×0.5 + 10×2
     expect(s.training_stress['2026-07-10']).toBeUndefined()
     expect(s.load_ratio['2026-07-10']).toBeCloseTo(4) // first day: (50/7)/(50/28)
@@ -54,7 +57,7 @@ describe('buildExploreSeries', () => {
   })
 
   it('fills rest days inside the entry range with 0 TSU', () => {
-    const s = buildExploreSeries([entryWithSession('2026-07-10', 60, 0), emptyEntry('2026-07-12')], [])
+    const s = buildExploreSeries([entryWithSession('2026-07-10', 60, 0), emptyEntry('2026-07-12')], [], BERLIN)
     expect(s.training_stress['2026-07-12']).toBe(0) // 07-11 had no entry
     expect(s.training_stress['2026-07-13']).toBe(0)
   })
@@ -65,7 +68,7 @@ describe('buildExploreSeries', () => {
       { loggedAt: '2026-07-10T10:00:00Z', kcal: 600 }, // lunch, out
       { loggedAt: '2026-07-10T17:30:00Z', kcal: 500 }, // 19:30, in
       { loggedAt: '2026-07-10T19:45:00Z', kcal: 83 },   // 21:45, in
-    ])
+    ], BERLIN)
     expect(s.late_kcal['2026-07-11']).toBe(583)
     expect(s.late_kcal['2026-07-10']).toBeUndefined()
   })
@@ -73,22 +76,22 @@ describe('buildExploreSeries', () => {
   it('late_kcal is 0 for a logged day with nothing late, and missing for an unlogged day', () => {
     const logged = emptyEntry('2026-07-11'); logged.sleep.bedtime = '22:00'
     const unlogged = emptyEntry('2026-07-13'); unlogged.sleep.bedtime = '22:00'
-    const s = buildExploreSeries([logged, unlogged], [{ loggedAt: '2026-07-10T10:00:00Z', kcal: 600 }])
+    const s = buildExploreSeries([logged, unlogged], [{ loggedAt: '2026-07-10T10:00:00Z', kcal: 600 }], BERLIN)
     expect(s.late_kcal['2026-07-11']).toBe(0)
     expect(s.late_kcal['2026-07-13']).toBeUndefined()
   })
 
   it('a meal after midnight belongs to the previous app day for the logged-day check', () => {
     const meals = [{ loggedAt: '2026-07-10T22:15:00Z', kcal: 120 }] // 00:15 on 07-11
-    const bed = nightBedtime('2026-07-11', '00:30')!
-    expect(mealDays(meals).has('2026-07-10')).toBe(true)
-    expect(lateWindowKcal(meals, bed, mealDays(meals))).toBe(120)
+    const bed = nightBedtime(BERLIN, '2026-07-11', '00:30')!
+    expect(mealDays(BERLIN, meals).has('2026-07-10')).toBe(true)
+    expect(lateWindowKcal(BERLIN, meals, bed, mealDays(BERLIN, meals))).toBe(120)
   })
 
   it('reads sleep fields from the wake date with no shift', () => {
     const e = emptyEntry('2026-10-01')
     e.sleep.hrv = 40; e.sleep.rhr = 50; e.sleep.duration_min = 450; e.sleep.bedtime = '22:10'; e.sleep.nap_minutes = 30
-    const s = buildExploreSeries([e], [])
+    const s = buildExploreSeries([e], [], BERLIN)
     expect(s.hrv['2026-10-01']).toBe(40)
     expect(s.rhr['2026-10-01']).toBe(50)
     expect(s.sleep_duration['2026-10-01']).toBe(450)

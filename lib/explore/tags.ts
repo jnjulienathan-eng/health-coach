@@ -55,7 +55,7 @@ export function visibleAutoTags(auto: ExploreTag[], manual: ExploreTag[]): Explo
 
 // ─── validateTag ──────────────────────────────────────────────────
 // Used by POST and PATCH (PATCH passes the stored tag merged with the
-// patch, and its own id as excludeId). today = Berlin calendar date.
+// patch, and its own id as excludeId). today = local calendar date.
 export type TagValidation =
   | { ok: true; value: { label: string; start: string; end: string; note: string | null } }
   | { ok: false; status: 400; error: string }

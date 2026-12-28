@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import webpush from 'web-push'
+import { localDate, localParts } from '@/lib/localTime'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 
 function supaAdmin() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -12,9 +14,10 @@ function supaAdmin() {
   })
 }
 
-function getTodayBerlin(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date())
-}
+// The cron runs at a fixed UTC time, so it can land at any local hour. Only
+// send when it's evening where Julie is (hours inclusive).
+const FIRST_LOCAL_HOUR = 16
+const LAST_LOCAL_HOUR = 22
 
 function configureWebPush() {
   const publicKey = process.env.VAPID_PUBLIC_KEY
@@ -31,8 +34,15 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  const periods = await loadTimeZonePeriods()
+  const now = new Date()
+  const hour = localParts(periods, now).h
+  if (hour < FIRST_LOCAL_HOUR || hour > LAST_LOCAL_HOUR) {
+    return NextResponse.json({ sent: false, reason: 'outside local window' })
+  }
+
   const supabase = supaAdmin()
-  const today = getTodayBerlin()
+  const today = localDate(periods, now)
 
   const { data: entry } = await supabase
     .from('daily_entries')

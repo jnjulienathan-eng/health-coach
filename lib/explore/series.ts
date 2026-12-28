@@ -9,8 +9,7 @@
 
 import type { DailyEntry } from '../types'
 import { computeTrainingLoadHistory } from '../trainingLoad'
-import { dayKeyFromTimestamp } from '../nutrition'
-import { berlinWallClockToUtc } from '../berlinTime'
+import { localDayKey, localWallClockToUtc, type TimeZonePeriod } from '../localTime'
 
 export const EXPLORE_VARIABLES = [
   'hrv',
@@ -61,25 +60,25 @@ export function bedtimeToMinutes(bedtime: string): number | null {
 
 // ─── nightBedtime ─────────────────────────────────────────────────
 // The bedtime instant of the night that ends on wakeDate. daily_entries
-// stores bedtime as Berlin "HH:MM" on the wake-date row: 12:00 or later is
+// stores bedtime as local "HH:MM" on the wake-date row: 12:00 or later is
 // the evening before, earlier is after midnight on the wake date.
-export function nightBedtime(wakeDate: string, bedtime: string): Date | null {
+export function nightBedtime(periods: readonly TimeZonePeriod[], wakeDate: string, bedtime: string): Date | null {
   const h = Number(bedtime.split(':')[0])
   if (!Number.isFinite(h)) return null
-  return berlinWallClockToUtc(h >= 12 ? addDays(wakeDate, -1) : wakeDate, bedtime.slice(0, 5))
+  return localWallClockToUtc(periods, h >= 12 ? addDays(wakeDate, -1) : wakeDate, bedtime.slice(0, 5))
 }
 
 // ─── mealDays / lateWindowKcal ────────────────────────────────────
-// App days (05:00 Berlin boundary) with at least one meal logged.
-export function mealDays(meals: MealLoad[]): Set<string> {
-  return new Set(meals.filter(m => !Number.isNaN(Date.parse(m.loggedAt))).map(m => dayKeyFromTimestamp(m.loggedAt)))
+// App days (05:00 local boundary) with at least one meal logged.
+export function mealDays(periods: readonly TimeZonePeriod[], meals: MealLoad[]): Set<string> {
+  return new Set(meals.filter(m => !Number.isNaN(Date.parse(m.loggedAt))).map(m => localDayKey(periods, new Date(m.loggedAt))))
 }
 
 // kcal of meals logged in [bedtime − LATE_WINDOW_HOURS, bedtime).
 // null when the app day the night belongs to has no meals logged at all
 // (not in loggedDays, from mealDays()) — a missing day, not a 0 kcal evening.
-export function lateWindowKcal(meals: MealLoad[], bedtime: Date, loggedDays: Set<string>): number | null {
-  if (!loggedDays.has(dayKeyFromTimestamp(bedtime.toISOString()))) return null
+export function lateWindowKcal(periods: readonly TimeZonePeriod[], meals: MealLoad[], bedtime: Date, loggedDays: Set<string>): number | null {
+  if (!loggedDays.has(localDayKey(periods, bedtime))) return null
   const bedMs = bedtime.getTime()
   const fromMs = bedMs - LATE_WINDOW_HOURS * 3_600_000
   let kcal = 0
@@ -106,9 +105,10 @@ export function bedtimeMinutesToHHMM(mins: number): string {
 //   EWMA needs all of it to be correct.
 // meals: meal_logs with their kcal (all logged_via types, photo
 //   estimates included).
-export function buildExploreSeries(entries: DailyEntry[], meals: MealLoad[]): ExploreSeries {
+// periods: the time zone timeline, for bedtimes and meal days.
+export function buildExploreSeries(entries: DailyEntry[], meals: MealLoad[], periods: readonly TimeZonePeriod[]): ExploreSeries {
   const series = Object.fromEntries(EXPLORE_VARIABLES.map(v => [v, {}])) as ExploreSeries
-  const loggedDays = mealDays(meals)
+  const loggedDays = mealDays(periods, meals)
 
   for (const e of entries) {
     if (e.sleep.hrv != null)          series.hrv[e.date] = e.sleep.hrv
@@ -117,8 +117,8 @@ export function buildExploreSeries(entries: DailyEntry[], meals: MealLoad[]): Ex
     if (e.sleep.bedtime != null) {
       const mins = bedtimeToMinutes(e.sleep.bedtime)
       if (mins != null) series.bedtime[e.date] = mins
-      const bed = nightBedtime(e.date, e.sleep.bedtime)
-      const kcal = bed ? lateWindowKcal(meals, bed, loggedDays) : null
+      const bed = nightBedtime(periods, e.date, e.sleep.bedtime)
+      const kcal = bed ? lateWindowKcal(periods, meals, bed, loggedDays) : null
       if (kcal != null) series.late_kcal[e.date] = Math.round(kcal)
     }
   }

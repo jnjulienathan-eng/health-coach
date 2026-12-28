@@ -1,11 +1,12 @@
 // GET /api/nutrition/day?date=YYYY-MM-DD
 //
-// Returns all meal_logs for the given date (using the 05:00 Berlin
+// Returns all meal_logs for the given date (using the 05:00 local
 // boundary), each with its meal_log_items joined to food_items, plus the
 // daily_nutrition_summary row.
 
 import { NextRequest } from 'next/server'
 import { supaAdmin, nutritionUserId, dayKeyFromTimestamp } from '@/lib/nutrition'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 
 export async function GET(req: NextRequest) {
   const date = req.nextUrl.searchParams.get('date')
@@ -21,7 +22,7 @@ export async function GET(req: NextRequest) {
   const endUtc = new Date(`${date}T00:00:00Z`)
   endUtc.setUTCDate(endUtc.getUTCDate() + 2)
 
-  const [logsRes, summaryRes] = await Promise.all([
+  const [logsRes, summaryRes, periods] = await Promise.all([
     supabase
       .from('meal_logs')
       .select('id, logged_at, name, logged_via, peak_glucose_mmol, notes, calories, protein_g, carbs_g, fat_g, fiber_g')
@@ -35,12 +36,13 @@ export async function GET(req: NextRequest) {
       .eq('user_id', userId)
       .eq('date', date)
       .maybeSingle(),
+    loadTimeZonePeriods(),
   ])
 
   if (logsRes.error)    return Response.json({ error: logsRes.error.message }, { status: 500 })
   if (summaryRes.error) return Response.json({ error: summaryRes.error.message }, { status: 500 })
 
-  const dayLogs = (logsRes.data ?? []).filter(l => dayKeyFromTimestamp(l.logged_at as string) === date)
+  const dayLogs = (logsRes.data ?? []).filter(l => dayKeyFromTimestamp(periods, l.logged_at as string) === date)
 
   let mealsWithItems: Array<Record<string, unknown>> = dayLogs
   if (dayLogs.length > 0) {

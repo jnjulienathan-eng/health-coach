@@ -3,10 +3,13 @@
 // POST   — create meal_log + meal_log_items, bump food_items.use_count,
 //          recompute daily_nutrition_summary, optionally save as template
 // PUT    — replace items (and/or fields) on an existing meal, recompute summary
+// PATCH  — change peak glucose or time only; recomputes both days' summaries
+//          and scores when a new time moves the meal to another app day
 // DELETE — remove meal (cascades items), recompute summary
 
 import { supaAdmin, nutritionUserId, dayKeyFromTimestamp, defaultMealName, recomputeDailySummary } from '@/lib/nutrition'
 import { recomputeScores } from '@/lib/scores-server'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 
 type LoggedVia = 'ingredients' | 'barcode' | 'photo_estimate' | 'manual_macros'
 
@@ -59,9 +62,10 @@ export async function POST(req: Request) {
   const supabase = supaAdmin()
   const userId = nutritionUserId()
 
+  const periods = await loadTimeZonePeriods()
   const loggedAt = body.logged_at ?? new Date().toISOString()
   const loggedVia: LoggedVia = body.logged_via ?? 'ingredients'
-  const name = (body.name ?? '').trim() || defaultMealName(loggedAt)
+  const name = (body.name ?? '').trim() || defaultMealName(periods, loggedAt)
 
   // ── Insert meal_logs row ───────────────────────────────────────────────
   const { data: log, error: logErr } = await supabase
@@ -126,9 +130,9 @@ export async function POST(req: Request) {
   }
 
   // ── Recompute daily_nutrition_summary and behavior scores ─────────────
-  const date = dayKeyFromTimestamp(loggedAt)
-  await recomputeDailySummary(date)
-  await recomputeScores(date)
+  const date = dayKeyFromTimestamp(periods, loggedAt)
+  await recomputeDailySummary(date, periods)
+  await recomputeScores(date, periods)
 
   return Response.json({ meal_log: log, template_id: templateId, date })
 }
@@ -160,9 +164,11 @@ export async function PUT(req: Request) {
   if (loadErr) return Response.json({ error: loadErr.message }, { status: 500 })
   if (!existing) return Response.json({ error: 'meal not found' }, { status: 404 })
 
+  const periods = await loadTimeZonePeriods()
+
   // ── Update meal_logs (only fields that were sent) ──────────────────────
   const updates: Record<string, unknown> = {}
-  if (body.name !== undefined) updates.name = (body.name ?? '').trim() || defaultMealName(existing.logged_at as string)
+  if (body.name !== undefined) updates.name = (body.name ?? '').trim() || defaultMealName(periods, existing.logged_at as string)
   if (body.peak_glucose_mmol !== undefined) updates.peak_glucose_mmol = body.peak_glucose_mmol
   if (body.notes !== undefined) updates.notes = body.notes
   if (Object.keys(updates).length > 0) {
@@ -192,9 +198,9 @@ export async function PUT(req: Request) {
   }
 
   // ── Recompute daily_nutrition_summary and behavior scores ─────────────
-  const date = dayKeyFromTimestamp(existing.logged_at as string)
-  await recomputeDailySummary(date)
-  await recomputeScores(date)
+  const date = dayKeyFromTimestamp(periods, existing.logged_at as string)
+  await recomputeDailySummary(date, periods)
+  await recomputeScores(date, periods)
 
   return Response.json({ ok: true, date })
 }
@@ -225,13 +231,16 @@ export async function DELETE(req: Request) {
     .eq('user_id', userId)
   if (delErr) return Response.json({ error: delErr.message }, { status: 500 })
 
-  const date = dayKeyFromTimestamp(existing.logged_at as string)
-  await recomputeDailySummary(date)
-  await recomputeScores(date)
+  const periods = await loadTimeZonePeriods()
+  const date = dayKeyFromTimestamp(periods, existing.logged_at as string)
+  await recomputeDailySummary(date, periods)
+  await recomputeScores(date, periods)
   return Response.json({ ok: true, deleted: true, id, name: existing.name as string | null, date })
 }
 
-// ─── PATCH (update a single field without recomputing summary) ───────────
+// ─── PATCH (update a single field) ───────────────────────────────────────
+// Nothing is recomputed unless a new time moves the meal to another app day.
+// Then `dates` in the response holds both days, old first.
 export async function PATCH(req: Request) {
   let body: { id?: string; peak_glucose_mmol?: number | null; logged_at?: string | null }
   try { body = await req.json() } catch { return Response.json({ error: 'Invalid JSON' }, { status: 400 }) }
@@ -242,7 +251,7 @@ export async function PATCH(req: Request) {
 
   const { data: existing, error: loadErr } = await supabase
     .from('meal_logs')
-    .select('id')
+    .select('id, logged_at')
     .eq('id', body.id)
     .eq('user_id', userId)
     .maybeSingle()
@@ -257,7 +266,19 @@ export async function PATCH(req: Request) {
   const { error: upErr } = await supabase
     .from('meal_logs').update(updates).eq('id', body.id).eq('user_id', userId)
   if (upErr) return Response.json({ error: upErr.message }, { status: 500 })
-  return Response.json({ ok: true })
+  if (updates.logged_at === undefined) return Response.json({ ok: true })
+
+  const periods = await loadTimeZonePeriods()
+  const dates = [...new Set([
+    dayKeyFromTimestamp(periods, existing.logged_at as string),
+    dayKeyFromTimestamp(periods, body.logged_at as string),
+  ])]
+  if (dates.length === 1) return Response.json({ ok: true })
+  for (const date of dates) {
+    await recomputeDailySummary(date, periods)
+    await recomputeScores(date, periods)
+  }
+  return Response.json({ ok: true, dates })
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────

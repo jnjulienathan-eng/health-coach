@@ -4,6 +4,8 @@ import { useState } from 'react'
 import type { TrainingData, TrainingSession } from '@/lib/types'
 import { zone3Intensity } from '@/lib/types'
 import Section from '@/components/ui/Section'
+import { useTimeZone } from '@/components/TimeZoneProvider'
+import { localHHMM, type TimeZonePeriod } from '@/lib/localTime'
 
 interface Props {
   data: TrainingData
@@ -79,14 +81,15 @@ function activityEmoji(type: string): string {
   }
 }
 
-function formatStartTime(startTime: string | null | undefined): string | null {
+// Clock time in the zone in force when the session started.
+function formatStartTime(periods: readonly TimeZonePeriod[], startTime: string | null | undefined): string | null {
   if (!startTime) return null
   try {
     // "2026-04-29 07:15:00 +0200" → ISO → local HH:MM
     const iso = startTime.replace(' ', 'T').replace(' ', '')
     const d = new Date(iso)
     if (isNaN(d.getTime())) return null
-    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+    return localHHMM(periods, d)
   } catch {
     return null
   }
@@ -402,6 +405,7 @@ function SessionCard({
   onChange: (patch: Partial<TrainingSession>) => void
   onRemove: () => void
 }) {
+  const { periods } = useTimeZone()
   const INTENSITY_COLORS: Record<string, string> = {
     Easy:     'var(--color-navy)',
     Moderate: 'var(--color-amber)',
@@ -440,9 +444,9 @@ function SessionCard({
             >
               {activityLabel(session.activity_type)}
             </span>
-            {formatStartTime(session.start_time) && (
+            {formatStartTime(periods, session.start_time) && (
               <div style={{ fontSize: 11, color: 'var(--color-text-dim)', marginTop: 1 }}>
-                {formatStartTime(session.start_time)}
+                {formatStartTime(periods, session.start_time)}
               </div>
             )}
           </div>

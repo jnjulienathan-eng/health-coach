@@ -10,6 +10,7 @@ import {
   Tooltip,
 } from 'recharts'
 import { loadRecentEntries } from '@/lib/db'
+import { useTimeZone } from '@/components/TimeZoneProvider'
 import { scoreColor, scoreLabel } from '@/lib/types'
 import type { DailyEntry } from '@/lib/types'
 import { computeTrainingLoad, computeTrainingLoadHistory } from '@/lib/trainingLoad'
@@ -231,6 +232,7 @@ const tooltipLabelStyle = { color: '#5A7A66', marginBottom: 2 }
 
 // ─── Main component ───────────────────────────────────────────────
 export default function DashboardTab({ today, currentDate }: Props) {
+  const { periods } = useTimeZone()
   const [entries,     setEntries]     = useState<DailyEntry[]>([])
   const [loading,     setLoading]     = useState(true)
   const [tlExpanded,  setTlExpanded]  = useState(false)
@@ -239,7 +241,7 @@ export default function DashboardTab({ today, currentDate }: Props) {
   useEffect(() => {
     setLoading(true)
     Promise.all([
-      loadRecentEntries(30),
+      loadRecentEntries(30, periods),
       fetch(`/api/scores?date=${currentDate}`).then(r => r.json() as Promise<TodayScored>),
     ])
       .then(([recent, scored]) => {
@@ -248,7 +250,7 @@ export default function DashboardTab({ today, currentDate }: Props) {
       })
       .catch(console.error)
       .finally(() => setLoading(false))
-  }, [currentDate])
+  }, [currentDate, periods])
 
   // Merge today's live entry into history, replacing stale version if present
   const allEntries = (() => {

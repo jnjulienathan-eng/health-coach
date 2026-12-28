@@ -5,7 +5,8 @@ import { AnimatePresence, motion } from 'framer-motion'
 import type { TrainingSession } from '@/lib/types'
 import { MACRO_TARGETS } from '@/lib/types'
 import { computeNutritionTargets, BASE_TEE, TARGET_DEFICIT } from '@/lib/nutritionTargets'
-import { berlinDate, berlinWallClockToUtc } from '@/lib/berlinTime'
+import { localDate, localHHMM, localWallClockToUtc, type TimeZonePeriod } from '@/lib/localTime'
+import { useTimeZone } from '@/components/TimeZoneProvider'
 import Section from '@/components/ui/Section'
 import MealLogger from '@/components/nutrition/MealLogger'
 
@@ -112,18 +113,17 @@ function macrosForMeal(m: MealLog) {
   return t
 }
 
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString('en-GB', {
-    hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin',
-  })
+// Clock time where the meal was eaten.
+function formatTime(periods: readonly TimeZonePeriod[], iso: string): string {
+  return localHHMM(periods, new Date(iso))
 }
 
 function r(n: number): number { return Math.round(n) }
 
-// Convert a Berlin HH:MM time string into a UTC ISO timestamp, keeping the same
-// calendar date in Berlin as the existing logged_at.
-function buildNewLoggedAt(existingLoggedAt: string, newHHMM: string): string {
-  return berlinWallClockToUtc(berlinDate(new Date(existingLoggedAt)), newHHMM).toISOString()
+// Convert a local HH:MM time string into a UTC ISO timestamp, keeping the same
+// local calendar date as the existing logged_at.
+function buildNewLoggedAt(periods: readonly TimeZonePeriod[], existingLoggedAt: string, newHHMM: string): string {
+  return localWallClockToUtc(periods, localDate(periods, new Date(existingLoggedAt)), newHHMM).toISOString()
 }
 
 // ─── Macro summary bar ────────────────────────────────────────────────────
@@ -173,8 +173,9 @@ function MealCard({
   onDelete: () => void
   onEdit: () => void
   onGlucoseUpdate: (value: number | null) => void
-  onTimeUpdate: (newLoggedAt: string) => void
+  onTimeUpdate: (newLoggedAt: string, dayChanged: boolean) => void
 }) {
+  const { periods } = useTimeZone()
   const [expanded, setExpanded] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [glucoseEditing, setGlucoseEditing] = useState(false)
@@ -192,16 +193,17 @@ function MealCard({
 
   const saveTime = async (value: string) => {
     setTimeEditing(false)
-    if (!value || value === formatTime(meal.logged_at)) return
-    const newLoggedAt = buildNewLoggedAt(meal.logged_at, value)
+    if (!value || value === formatTime(periods, meal.logged_at)) return
+    const newLoggedAt = buildNewLoggedAt(periods, meal.logged_at, value)
     try {
       const res = await fetch('/api/nutrition/meal', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: meal.id, logged_at: newLoggedAt }),
       })
-      const j = await res.json() as { ok?: boolean; error?: string }
-      if (res.ok && !j.error) onTimeUpdate(newLoggedAt)
+      // dates is only present when the meal moved to another app day.
+      const j = await res.json() as { ok?: boolean; error?: string; dates?: string[] }
+      if (res.ok && !j.error) onTimeUpdate(newLoggedAt, j.dates != null)
     } catch {
       // silent — time display reverts to meal.logged_at
     }
@@ -272,10 +274,10 @@ function MealCard({
               />
             ) : (
               <span
-                onClick={e => { e.stopPropagation(); setTimeInput(formatTime(meal.logged_at)); setTimeEditing(true) }}
+                onClick={e => { e.stopPropagation(); setTimeInput(formatTime(periods, meal.logged_at)); setTimeEditing(true) }}
                 style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--color-text-dim)', marginTop: 2, cursor: 'pointer' }}
               >
-                {formatTime(meal.logged_at)}
+                {formatTime(periods, meal.logged_at)}
               </span>
             )}
           </div>
@@ -493,6 +495,7 @@ function MealCard({
 
 // ─── Main component ──────────────────────────────────────────────────────
 export default function NutritionSection({ currentDate, sessions = [], basalCalories = null, activeCalories = null }: Props) {
+  const { periods } = useTimeZone()
   const [day, setDay] = useState<DayResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -524,7 +527,8 @@ export default function NutritionSection({ currentDate, sessions = [], basalCalo
     }
   }, [currentDate])
 
-  useEffect(() => { fetchDay() }, [fetchDay])
+  // Also when the time zones change: meals can then belong to another day.
+  useEffect(() => { fetchDay() }, [fetchDay, periods])
 
   const totals: DaySummary = day?.summary ?? {
     calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, meal_count: 0,
@@ -569,7 +573,8 @@ export default function NutritionSection({ currentDate, sessions = [], basalCalo
     })
   }
 
-  const handleTimeUpdate = (id: string, newLoggedAt: string) => {
+  const handleTimeUpdate = (id: string, newLoggedAt: string, dayChanged: boolean) => {
+    if (dayChanged) { void fetchDay(); return }
     setDay(prev => {
       if (!prev) return prev
       return { ...prev, meals: prev.meals.map(m => m.id === id ? { ...m, logged_at: newLoggedAt } : m) }
@@ -704,7 +709,7 @@ export default function NutritionSection({ currentDate, sessions = [], basalCalo
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <AnimatePresence initial={false}>
             {(day?.meals ?? []).map(m => (
-              <MealCard key={m.id} meal={m} onDelete={() => handleDelete(m.id)} onEdit={() => handleEdit(m)} onGlucoseUpdate={(v) => handleGlucoseUpdate(m.id, v)} onTimeUpdate={(newAt) => handleTimeUpdate(m.id, newAt)} />
+              <MealCard key={m.id} meal={m} onDelete={() => handleDelete(m.id)} onEdit={() => handleEdit(m)} onGlucoseUpdate={(v) => handleGlucoseUpdate(m.id, v)} onTimeUpdate={(newAt, dayChanged) => handleTimeUpdate(m.id, newAt, dayChanged)} />
             ))}
           </AnimatePresence>
           {!loading && (day?.meals.length ?? 0) === 0 && (

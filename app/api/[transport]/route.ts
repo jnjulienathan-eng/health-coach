@@ -15,7 +15,8 @@ import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { z } from 'zod'
 import { verifyBearerToken } from '@/lib/mcp-auth'
 import { MACRO_KEYS, emptyMacros, macrosFor, type Macros } from '@/lib/nutrition'
-import { berlinDate, berlinParts } from '@/lib/berlinTime'
+import { localDate, localHHMM } from '@/lib/localTime'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 
 // ─── Helpers for the read/delete tools (list_recipes, delete_recipe,
 // list_meals, delete_meal — added Nov 2026). log_meal and save_recipe above
@@ -360,13 +361,14 @@ const mcpHandler = createMcpHandler(
 
     server.tool(
       'list_meals',
-      "List the meals logged in the BodyCipher diary for one day, with each meal's Berlin time and macros",
+      "List the meals logged in the BodyCipher diary for one day, with each meal's local time (where it was eaten) and macros",
       {
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
-          .describe('Day to list, YYYY-MM-DD. Defaults to today in Europe/Berlin.'),
+          .describe('Day to list, YYYY-MM-DD. Defaults to today in the time zone Julie is currently in.'),
       },
       async (params) => {
-        const date = params.date ?? berlinDate()
+        const periods = await loadTimeZonePeriods()
+        const date = params.date ?? localDate(periods)
         const res = await callInternal(
           'list_meals',
           'Failed to list meals',
@@ -397,11 +399,10 @@ const mcpHandler = createMcpHandler(
             }
           }
 
-          const p = berlinParts(new Date(String(m.logged_at)))
           return {
             id: m.id,
             name: m.name,
-            time: `${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')}`,
+            time: localHHMM(periods, new Date(String(m.logged_at))),
             macros: roundMacros(macros),
           }
         })

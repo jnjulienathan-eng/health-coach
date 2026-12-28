@@ -5,7 +5,7 @@
 // POST /api/oura/webhook
 //   Oura event notification. Verifies x-oura-signature (HMAC-SHA256 of
 //   x-oura-timestamp + body, keyed with OURA_CLIENT_SECRET), responds 200
-//   straight away, then — via after() — re-syncs the last 3 Berlin days with
+//   straight away, then — via after() — re-syncs the last 3 local days with
 //   syncOuraRange() (sleep / daily_readiness) or syncOuraWorkouts() (workout)
 //   rather than fetching the single object, so creates, updates and deletes
 //   are all handled the same idempotent way.

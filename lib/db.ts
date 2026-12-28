@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type { DailyEntry, TrainingSession, Symptom, BiomarkerReading, HealthAppointment, GoalsData, Glp1Injection, BodyCompositionData, CgmReading } from './types'
 import { emptyEntry, OURA_START_DATE } from './types'
-import { berlinParts, berlinDate, berlinWallClockToUtc } from './berlinTime'
+import { addDays, localDate, localDayKey, localWallClockToUtc, type TimeZonePeriod } from './localTime'
 
 export const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -326,10 +326,9 @@ export async function loadAllEntries(client: SupabaseClient = supabase): Promise
 }
 
 // ─── loadRecentEntries ────────────────────────────────────────────
-export async function loadRecentEntries(days: number, client: SupabaseClient = supabase): Promise<DailyEntry[]> {
-  const since = new Date()
-  since.setDate(since.getDate() - days)
-  const sinceStr = since.toISOString().split('T')[0]
+// The last N days, counted back from today's local date.
+export async function loadRecentEntries(days: number, periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<DailyEntry[]> {
+  const sinceStr = addDays(localDate(periods), -days)
 
   const { data, error } = await client
     .from('daily_entries')
@@ -358,10 +357,8 @@ export async function isSleepLogged(date: string, client: SupabaseClient = supab
 }
 
 // ─── deriveCycleDay ───────────────────────────────────────────────
-export async function deriveCycleDay(client: SupabaseClient = supabase): Promise<number | null> {
-  // Yesterday in Berlin, not UTC: the UTC date lags Berlin's for the first
-  // hour (winter) or two (summer) after Berlin midnight.
-  const yStr = addDaysToDateStr(berlinDate(), -1)
+export async function deriveCycleDay(periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<number | null> {
+  const yStr = addDays(localDate(periods), -1)   // yesterday, local
 
   const { data } = await client
     .from('daily_entries')
@@ -388,11 +385,9 @@ export interface BreakfastTemplate {
 }
 
 // ─── getGoalsData ─────────────────────────────────────────────────
-export async function getGoalsData(client: SupabaseClient = supabase): Promise<GoalsData> {
-  const today = new Date().toISOString().split('T')[0]
-  const since7d = new Date()
-  since7d.setDate(since7d.getDate() - 7)
-  const since7dStr = since7d.toISOString().split('T')[0]
+export async function getGoalsData(periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<GoalsData> {
+  const today = localDate(periods)
+  const since7dStr = addDays(today, -7)
 
   const [scoresRes, biomarkersRes, glucoseRes, appointmentsRes] = await Promise.all([
     client
@@ -568,10 +563,9 @@ export async function logGlp1Injection(params: { date: string; dose_mg?: number;
 }
 
 // ─── getVo2SparklineData ──────────────────────────────────────────
-export async function getVo2SparklineData(): Promise<BiomarkerReading[]> {
-  const since = new Date()
-  since.setDate(since.getDate() - 60)
-  const sinceStr = since.toISOString().split('T')[0]
+// today: the local date, from the time zone timeline.
+export async function getVo2SparklineData(today: string): Promise<BiomarkerReading[]> {
+  const sinceStr = addDays(today, -60)
   const { data, error } = await supabase
     .from('biomarker_readings')
     .select('*')
@@ -596,10 +590,9 @@ export async function getVo2SparklineData(): Promise<BiomarkerReading[]> {
 // Chart series are the exception: those ARE windowed, to the trailing 60
 // calendar days, at full density (one entry per day, null where no reading —
 // same shape the Dashboard HrvChart already segments its polylines around).
-export async function getBodyCompositionData(): Promise<BodyCompositionData> {
-  const today = new Date()
-  const windowStart = new Date(today)
-  windowStart.setDate(windowStart.getDate() - 59)
+// today: the local date, from the time zone timeline.
+export async function getBodyCompositionData(today: string): Promise<BodyCompositionData> {
+  const windowStart = addDays(today, -59)
 
   const [markersRes, earliestWeightRes, latestWeightRes] = await Promise.all([
     supabase
@@ -698,9 +691,7 @@ export async function getBodyCompositionData(): Promise<BodyCompositionData> {
   const chart1: BodyCompositionData['chart1'] = []
   const chart2: BodyCompositionData['chart2'] = []
   for (let i = 0; i < 60; i++) {
-    const d = new Date(windowStart)
-    d.setDate(d.getDate() + i)
-    const dateStr = d.toISOString().split('T')[0]
+    const dateStr = addDays(windowStart, i)
     const hasFatPair = weightByDate[dateStr] !== undefined && bodyFatByDate[dateStr] !== undefined
     chart1.push({
       date: dateStr,
@@ -730,10 +721,8 @@ export async function getBodyCompositionData(): Promise<BodyCompositionData> {
 }
 
 // ─── getVo2Rolling60DayAvg ────────────────────────────────────────
-export async function getVo2Rolling60DayAvg(): Promise<number | null> {
-  const since = new Date()
-  since.setDate(since.getDate() - 60)
-  const sinceStr = since.toISOString().split('T')[0]
+export async function getVo2Rolling60DayAvg(today: string): Promise<number | null> {
+  const sinceStr = addDays(today, -60)
   const { data, error } = await supabase
     .from('biomarker_readings')
     .select('value')
@@ -750,16 +739,14 @@ export async function getVo2Rolling60DayAvg(): Promise<number | null> {
 // ─── getHrvRolling28DayMedian ─────────────────────────────────────
 // Personal HRV baseline: 28-day trailing MEDIAN of the `hrv` column
 // (daily_entries.hrv — Oura overnight average since 2026-09-17, manual
-// waking HRV before), window ending at asOfDate inclusive (default = today
-// in Europe/Berlin). Nulls skipped. Returns 45 (fallback, was 88 for waking
+// waking HRV before), window ending at asOfDate inclusive. Nulls skipped. Returns 45 (fallback, was 88 for waking
 // HRV until Oct 3, 2026) when fewer than 14 non-null readings exist.
 // For asOfDate on/after OURA_START_DATE the window is clipped to start no
 // earlier than OURA_START_DATE, so pre-Oura waking values never mix into an
 // overnight-HRV baseline. (Windows ending before it contain no Oura data.)
 // Compute-not-store — no DB column. NOT computed from apple_hrv_avg.
-export async function getHrvRolling28DayMedian(asOfDate?: string, client: SupabaseClient = supabase): Promise<number> {
+export async function getHrvRolling28DayMedian(asOfDate: string, client: SupabaseClient = supabase): Promise<number> {
   const endStr = asOfDate
-    ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date())
   const start = new Date(endStr + 'T00:00:00Z')
   start.setUTCDate(start.getUTCDate() - 27) // 28 calendar days inclusive
   const rawStartStr = start.toISOString().split('T')[0]
@@ -789,7 +776,7 @@ export async function getHrvRolling28DayMedian(asOfDate?: string, client: Supaba
 // ─── getBedtimeRolling30DayAvg ─────────────────────────────────────
 // Rolling bedtime target: 30-day trailing circular average of the manual
 // `bedtime` column (daily_entries.bedtime, HH:MM), window ending at
-// asOfDate inclusive (default = today in Europe/Berlin). Nulls skipped.
+// asOfDate inclusive. Nulls skipped.
 // Returns '21:45' (the historical fixed target) when zero non-null
 // bedtimes exist in the window. Compute-not-store — no DB column, no
 // migration.
@@ -797,9 +784,8 @@ export async function getHrvRolling28DayMedian(asOfDate?: string, client: Supaba
 // shifted -720 (centred on noon, where nobody's bedtime falls) before
 // averaging to avoid the midnight-wraparound bug — e.g. 23:30 and 00:15
 // must NOT average to ~11:52.
-export async function getBedtimeRolling30DayAvg(asOfDate?: string, client: SupabaseClient = supabase): Promise<string> {
+export async function getBedtimeRolling30DayAvg(asOfDate: string, client: SupabaseClient = supabase): Promise<string> {
   const endStr = asOfDate
-    ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date())
   const start = new Date(endStr + 'T00:00:00Z')
   start.setUTCDate(start.getUTCDate() - 29) // 30 calendar days inclusive
   const startStr = start.toISOString().split('T')[0]
@@ -830,16 +816,15 @@ export async function getBedtimeRolling30DayAvg(asOfDate?: string, client: Supab
 }
 
 // ─── getSleepDebtRolling7Day ────────────────────────────────────────
-// 7-day trailing sleep debt: looks at the 7 days strictly BEFORE asOfDate
-// (default = today in Europe/Berlin), not including asOfDate itself.
+// 7-day trailing sleep debt: looks at the 7 days strictly BEFORE asOfDate,
+// not including asOfDate itself.
 // For each of those days, skips it (counts neither deficit nor surplus) if
 // sleep_duration_min is null or is_sick is true. For remaining days, adds
 // max(0, 450 - effectiveDur) to a running total — days >= 450min contribute
 // 0 (no negative debt, no banking of surplus). Returns 0 if fewer than 3
 // qualifying days exist in the window. Compute-not-store — no DB column.
-export async function getSleepDebtRolling7Day(asOfDate?: string, client: SupabaseClient = supabase): Promise<number> {
+export async function getSleepDebtRolling7Day(asOfDate: string, client: SupabaseClient = supabase): Promise<number> {
   const endStr = asOfDate
-    ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date())
   const windowEnd = new Date(endStr + 'T00:00:00Z')
   windowEnd.setUTCDate(windowEnd.getUTCDate() - 1) // strictly before asOfDate
   const windowEndStr = windowEnd.toISOString().split('T')[0]
@@ -865,28 +850,17 @@ export async function getSleepDebtRolling7Day(asOfDate?: string, client: Supabas
   }, 0)
 }
 
-// ─── Berlin wall-clock → UTC instant ────────────────────────────────
-// cgm_readings.recorded_at is a real timestamptz instant, while
-// wake_time/"today" are Berlin wall-clock values. The conversion is the
-// shared, DST-aware helper in lib/berlinTime.ts.
-function berlinWallClockToUtcMs(dateStr: string, timeStr: string): number {
-  return berlinWallClockToUtc(dateStr, timeStr).getTime()
-}
-
-function addDaysToDateStr(dateStr: string, days: number): string {
-  const d = new Date(dateStr + 'T00:00:00Z')
-  d.setUTCDate(d.getUTCDate() + days)
-  return d.toISOString().split('T')[0]
-}
-
 // ─── getNearestCgmReading ────────────────────────────────────────────
-// Given a Berlin calendar date and an HH:MM wake_time (daily_entries.
+// Given a local calendar date and an HH:MM wake_time (daily_entries.
 // wake_time), finds the cgm_readings row (source = 'LibreView' only —
 // the HAE 'GlucosePhone' feed writes one same-day running average, not
 // intraday readings, so it can't answer "nearest to wake time") whose
 // recorded_at is closest to that date+wakeTime instant. Fetches only
-// that Berlin calendar date's readings (midnight to midnight) rather
+// that local calendar date's readings (midnight to midnight) rather
 // than the whole table, since wake_time always falls within it.
+// recorded_at is a real instant while wake_time is local wall-clock time
+// (Oura writes it in the ring's local time), so both go through the time
+// zone timeline (lib/localTime.ts).
 //
 // NEAREST_MATCH_CAP_MINUTES: if the nearest reading is more than this far
 // from the target wake time, treat it as no match (return null) rather
@@ -895,18 +869,18 @@ function addDaysToDateStr(dateStr: string, days: number): string {
 // (BODYCIPHER.md, Sept 8, 2026 bugfix pass).
 const NEAREST_CGM_MATCH_CAP_MINUTES = 120
 
-export async function getNearestCgmReading(date: string, wakeTime: string, client: SupabaseClient = supabase): Promise<CgmReading | null> {
-  const dayStartMs = berlinWallClockToUtcMs(date, '00:00')
-  const dayEndMs    = berlinWallClockToUtcMs(addDaysToDateStr(date, 1), '00:00')
-  const targetMs    = berlinWallClockToUtcMs(date, wakeTime)
+export async function getNearestCgmReading(date: string, wakeTime: string, periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<CgmReading | null> {
+  const dayStart = localWallClockToUtc(periods, date, '00:00')
+  const dayEnd   = localWallClockToUtc(periods, addDays(date, 1), '00:00')
+  const targetMs = localWallClockToUtc(periods, date, wakeTime).getTime()
 
   const { data, error } = await client
     .from('cgm_readings')
     .select('recorded_at, value_mmol, source')
     .eq('user_id', 'julie')
     .eq('source', 'LibreView')
-    .gte('recorded_at', new Date(dayStartMs).toISOString())
-    .lt('recorded_at', new Date(dayEndMs).toISOString())
+    .gte('recorded_at', dayStart.toISOString())
+    .lt('recorded_at', dayEnd.toISOString())
   if (error) throw error
 
   const rows = (data ?? []) as CgmReading[]
@@ -926,32 +900,26 @@ export async function getNearestCgmReading(date: string, wakeTime: string, clien
 // ─── getLowEventsToday ───────────────────────────────────────────────
 // Counts cgm_readings rows below the low-glucose threshold, source =
 // 'LibreView', for real-world "today" — using the app's existing 05:00
-// Europe/Berlin day boundary (the same one the nutrition day already
-// uses, dayKeyFromTimestamp in lib/nutrition.ts — not imported here,
-// replicated with the berlinParts()/berlinWallClockToUtcMs() helpers
-// already in this file, per instruction, rather than a new cross-module
-// dependency). Confirmed by Julie, Sept 8, 2026: an overnight low should
+// local day boundary (the same one the nutrition day already uses, from
+// lib/localTime.ts). Confirmed by Julie, Sept 8, 2026: an overnight low should
 // split across app-days the same way sleep and fasting glucose already
 // do — a 02:41 low counts toward the prior day, a 05:09 low counts
 // toward the current day. (An earlier version of this function used
-// plain Berlin midnight-to-midnight instead, reasoning that a glucose
+// plain midnight-to-midnight instead, reasoning that a glucose
 // low isn't a "day-owned" entry the way a logged meal is — reversed by
 // this instruction, since Julie's actual intent was for it to behave
 // like sleep/fasting glucose, not like meals.)
 // "Today" means whichever 24h window the 05:00 boundary currently
-// applies to — before 05:00 Berlin, that's still [yesterday 05:00,
+// applies to — before 05:00 local, that's still [yesterday 05:00,
 // today 05:00), not [today 00:00, tomorrow 00:00).
 // Threshold and window are computed at query time — no stored flag, no
 // new table, per the locked design decision.
 const LOW_GLUCOSE_THRESHOLD_MMOL = 3.9
-const DAY_START_HOUR_BERLIN = 5
 
-export async function getLowEventsToday(client: SupabaseClient = supabase): Promise<number> {
-  const now = berlinParts(new Date())
-  const todayBerlin = `${now.y}-${String(now.m).padStart(2, '0')}-${String(now.d).padStart(2, '0')}`
-  const anchorDate = now.h < DAY_START_HOUR_BERLIN ? addDaysToDateStr(todayBerlin, -1) : todayBerlin
-  const dayStartMs = berlinWallClockToUtcMs(anchorDate, '05:00')
-  const dayEndMs    = berlinWallClockToUtcMs(addDaysToDateStr(anchorDate, 1), '05:00')
+export async function getLowEventsToday(periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<number> {
+  const appDay   = localDayKey(periods, new Date())
+  const dayStart = localWallClockToUtc(periods, appDay, '05:00')
+  const dayEnd   = localWallClockToUtc(periods, addDays(appDay, 1), '05:00')
 
   const { count, error } = await client
     .from('cgm_readings')
@@ -959,8 +927,8 @@ export async function getLowEventsToday(client: SupabaseClient = supabase): Prom
     .eq('user_id', 'julie')
     .eq('source', 'LibreView')
     .lt('value_mmol', LOW_GLUCOSE_THRESHOLD_MMOL)
-    .gte('recorded_at', new Date(dayStartMs).toISOString())
-    .lt('recorded_at', new Date(dayEndMs).toISOString())
+    .gte('recorded_at', dayStart.toISOString())
+    .lt('recorded_at', dayEnd.toISOString())
   if (error) throw error
 
   return count ?? 0
@@ -1035,8 +1003,8 @@ export async function saveBodyScanReading(
 // ─── fetch30DayHistory ────────────────────────────────────────────
 // Returns 30 days of entries including training sessions, used for
 // Training Load EWMA computation. Sessions are loaded via loadSessionsForDates.
-export async function fetch30DayHistory(): Promise<DailyEntry[]> {
-  return loadRecentEntries(30)
+export async function fetch30DayHistory(periods: readonly TimeZonePeriod[]): Promise<DailyEntry[]> {
+  return loadRecentEntries(30, periods)
 }
 
 // ─── Breakfast templates (hardcoded) ─────────────────────────────

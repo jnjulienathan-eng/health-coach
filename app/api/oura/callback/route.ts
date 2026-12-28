@@ -22,6 +22,8 @@ import {
   ouraGetWithToken,
   saveTokens,
 } from '@/lib/oura'
+import { addDays, localDate } from '@/lib/localTime'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -65,11 +67,6 @@ function statesMatch(a: string, b: string): boolean {
   const ab = Buffer.from(a)
   const bb = Buffer.from(b)
   return ab.length === bb.length && timingSafeEqual(ab, bb)
-}
-
-function berlinDate(offsetDays = 0): string {
-  const d = new Date(Date.now() + offsetDays * 86_400_000)
-  return d.toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' })
 }
 
 function fmtDuration(seconds: number | null | undefined): string {
@@ -124,12 +121,12 @@ export async function GET(req: NextRequest) {
     return fail('Saving tokens', describe(e), 500)
   }
 
-  // Connection test — last 2 Berlin days (yesterday + today). end_date is
+  // Connection test — last 2 local days (yesterday + today). end_date is
   // treated as exclusive on some Oura endpoints, so query one day past today
   // and filter by `day`.
-  const yesterday = berlinDate(-1)
-  const today = berlinDate(0)
-  const tomorrow = berlinDate(1)
+  const today = localDate(await loadTimeZonePeriods())
+  const yesterday = addDays(today, -1)
+  const tomorrow = addDays(today, 1)
   const days = new Set([yesterday, today])
   const range = { start_date: yesterday, end_date: tomorrow }
 
@@ -163,7 +160,7 @@ export async function GET(req: NextRequest) {
 
   return page(
     'Oura connected',
-    `<p>Tokens saved. Days shown: ${esc(yesterday)} and ${esc(today)} (Europe/Berlin).</p>`
+    `<p>Tokens saved. Days shown: ${esc(yesterday)} and ${esc(today)} (local dates).</p>`
     + `<h2>Sleep periods (/sleep)</h2>${sleepHtml}`
     + `<h2>Daily readiness (/daily_readiness)</h2>${readinessHtml}`,
   )

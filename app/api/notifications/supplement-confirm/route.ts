@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { localDate } from '@/lib/localTime'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 
 function supaAdmin() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -9,10 +11,6 @@ function supaAdmin() {
   return createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
-}
-
-function getTodayBerlin(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date())
 }
 
 export async function POST(req: NextRequest) {
@@ -33,7 +31,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Unknown tag: ${tag}` }, { status: 400 })
   }
 
-  const today = getTodayBerlin()
+  const today = localDate(await loadTimeZonePeriods())
   const supabase = supaAdmin()
 
   const { error } = await supabase

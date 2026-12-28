@@ -13,6 +13,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { supaAdmin } from '@/lib/nutrition'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 import { getNearestCgmReading } from '@/lib/db'
 
 export const dynamic = 'force-dynamic'
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ wakeTime: null, reading: null })
     }
 
-    const reading = await getNearestCgmReading(date, wakeTime, client)
+    const reading = await getNearestCgmReading(date, wakeTime, await loadTimeZonePeriods(), client)
     return NextResponse.json({ wakeTime, reading })
   } catch (e) {
     console.error('GET /api/cgm/waking failed:', e instanceof Error ? e.message : JSON.stringify(e))

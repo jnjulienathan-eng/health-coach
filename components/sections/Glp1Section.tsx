@@ -4,20 +4,13 @@ import { useState } from 'react'
 import { Syringe } from 'lucide-react'
 import type { Glp1Injection } from '@/lib/types'
 import Section from '@/components/ui/Section'
+import { useTimeZone } from '@/components/TimeZoneProvider'
+import { addDays, localDate } from '@/lib/localTime'
 
 const COURSE_LENGTH = 24
 const DEFAULT_DOSE_MG = 2.5
 
-// ─── Date helpers (Europe/Berlin day boundary, UTC arithmetic — same
-// pattern as getVo2SparklineData's date-window generation) ─────────
-function getTodayBerlin(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' })
-}
-
-function addDaysUTC(dateStr: string, days: number): string {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10)
-}
+// ─── Date helpers (local dates from lib/localTime.ts, UTC arithmetic) ──
 
 function diffDaysUTC(aStr: string, bStr: string): number {
   const [ay, am, ad] = aStr.split('-').map(Number)
@@ -30,8 +23,8 @@ function diffDaysUTC(aStr: string, bStr: string): number {
 // Date.UTC-constructed value — never getDay()/local parsing, which
 // would read back a different weekday depending on the browser's local
 // timezone offset near midnight UTC. `dateStr` is already a correct
-// Europe/Berlin calendar date by the time it reaches here (produced by
-// getTodayBerlin() + pure day-count arithmetic in addDaysUTC), so this
+// local calendar date by the time it reaches here (produced by localDate()
+// + pure day-count arithmetic in addDays), so this
 // stays a plain, timezone-independent calendar computation.
 function weekdayColUTC(dateStr: string): number {
   const [y, m, d] = dateStr.split('-').map(Number)
@@ -57,7 +50,7 @@ function computeGlp1Status(injections: Glp1Injection[], today: string): Glp1Stat
     return { state: 'none', doseNumber: 0, latestDate: null, nextDueDate: null, daysUntilDue: 0 }
   }
   const latestDate = injections.reduce((max, inj) => (inj.date > max ? inj.date : max), injections[0].date)
-  const nextDueDate = addDaysUTC(latestDate, 7)
+  const nextDueDate = addDays(latestDate, 7)
   const daysSinceLast = diffDaysUTC(today, latestDate)
 
   let state: Glp1Status['state']
@@ -104,12 +97,12 @@ function StatusBadge({ status }: { status: Glp1Status }) {
 // span of exactly 34 days (35 cells / 5 full weeks) with no blank
 // padding cells — today always lands in the middle (3rd) row.
 function InjectionGrid({ injections, status, today }: { injections: Glp1Injection[]; status: Glp1Status; today: string }) {
-  const rangeStart = addDaysUTC(today, -14)
-  const rangeEnd = addDaysUTC(today, 14)
-  const gridStart = addDaysUTC(rangeStart, -weekdayColUTC(rangeStart))
-  const gridEnd = addDaysUTC(rangeEnd, 6 - weekdayColUTC(rangeEnd))
+  const rangeStart = addDays(today, -14)
+  const rangeEnd = addDays(today, 14)
+  const gridStart = addDays(rangeStart, -weekdayColUTC(rangeStart))
+  const gridEnd = addDays(rangeEnd, 6 - weekdayColUTC(rangeEnd))
   const totalCells = diffDaysUTC(gridEnd, gridStart) + 1
-  const days = Array.from({ length: totalCells }, (_, i) => addDaysUTC(gridStart, i))
+  const days = Array.from({ length: totalCells }, (_, i) => addDays(gridStart, i))
   const injectedDates = new Set(injections.map((inj) => inj.date))
   const startMonth = new Date(gridStart + 'T00:00:00').toLocaleDateString('en-US', { month: 'short' })
   const endMonth = new Date(gridEnd + 'T00:00:00').toLocaleDateString('en-US', { month: 'short' })
@@ -216,7 +209,8 @@ interface Props {
 }
 
 export default function Glp1Section({ injections, onLog }: Props) {
-  const today = getTodayBerlin()
+  const { periods } = useTimeZone()
+  const today = localDate(periods)
   const status = computeGlp1Status(injections, today)
   const atCap = status.doseNumber >= COURSE_LENGTH
   const loggedToday = injections.some((inj) => inj.date === today)
@@ -297,7 +291,7 @@ export default function Glp1Section({ injections, onLog }: Props) {
         {!atCap && !showDifferentDate && (
           <button
             type="button"
-            onClick={() => setShowDifferentDate(true)}
+            onClick={() => { setDraftDate(today); setShowDifferentDate(true) }}
             style={{
               background: 'none',
               border: 'none',

@@ -5,7 +5,8 @@
 // See BODYCIPHER.md → EXPLORE → Tags.
 
 import { supaAdmin } from '@/lib/nutrition'
-import { todayBerlin } from '@/lib/explore/fetch'
+import { localDate } from '@/lib/localTime'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 import { validateTag } from '@/lib/explore/tags'
 import { loadManualTags, rowToManualTag, describe, EXPLORE_TAGS_USER } from '@/lib/explore/tagsDb'
 
@@ -39,7 +40,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
       end:   body.end   !== undefined ? body.end   : current.end,
       note:  body.note  !== undefined ? body.note  : current.note,
     }
-    const v = validateTag(merged, manual, todayBerlin(), id)
+    const v = validateTag(merged, manual, localDate(await loadTimeZonePeriods()), id)
     if (!v.ok) return Response.json(v, { status: v.status })
 
     const { data, error } = await client

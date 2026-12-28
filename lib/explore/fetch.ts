@@ -6,6 +6,7 @@
 
 import { loadAllEntries } from '../db'
 import { supaAdmin } from '../nutrition'
+import { localDate, type TimeZonePeriod } from '../localTime'
 import {
   EXPLORE_VARIABLES, addDays, buildExploreSeries, computeInjectionInfo,
   bedtimeMinutesToHHMM, type ExploreVariable,
@@ -15,12 +16,12 @@ import { normaliseExplore, BASELINE_WINDOW_DAYS } from './normalise'
 import { deriveAutoTags, visibleAutoTags, tagsOverlap, type ExploreTag } from './tags'
 import { loadManualTags } from './tagsDb'
 
-// Number of chart dates, ending today (Berlin).
+// Number of chart dates, ending today (local date).
 export const EXPLORE_WINDOW_DAYS = 60
 
 export interface ExploreVariablePoint {
   value: number | null      // hrv ms, rhr bpm, sleep minutes, TSU, ratio, kcal; bedtime encoded minutes
-  display: string | null    // "HH:MM" Berlin for bedtime; null for the others
+  display: string | null    // "HH:MM" local for bedtime; null for the others
   z: number | null
 }
 
@@ -41,17 +42,14 @@ export interface ExploreData {
   tags: ExploreTag[]
 }
 
-export function todayBerlin(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date())
-}
-
 function displayFor(v: ExploreVariable, value: number | null): string | null {
   if (value == null) return null
   if (v === 'bedtime') return bedtimeMinutesToHHMM(value)
   return null
 }
 
-export async function loadExploreData(endDate: string = todayBerlin()): Promise<ExploreData> {
+// periods: the time zone timeline. endDate defaults to today's local date.
+export async function loadExploreData(periods: readonly TimeZonePeriod[], endDate: string = localDate(periods)): Promise<ExploreData> {
   const client = supaAdmin()
   const startDate = addDays(endDate, -(EXPLORE_WINDOW_DAYS - 1))
   const chartDates = Array.from({ length: EXPLORE_WINDOW_DAYS }, (_, i) => addDays(startDate, i))
@@ -76,7 +74,7 @@ export async function loadExploreData(endDate: string = todayBerlin()): Promise<
   const sickDates = new Set(entries.filter(e => e.context.is_sick === true).map(e => e.date))
   const travelDates = new Set(entries.filter(e => e.context.travelling === true).map(e => e.date))
 
-  const series = buildExploreSeries(entries, meals)
+  const series = buildExploreSeries(entries, meals, periods)
   const points = normaliseExplore(chartDates, series, sickDates)
   const { injectionDatesInWindow, daysSinceInjection } = computeInjectionInfo(chartDates, injectionDatesAll)
 

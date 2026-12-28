@@ -9,6 +9,7 @@
 
 import { supaAdmin, nutritionUserId, dayKeyFromTimestamp, recomputeDailySummary } from '@/lib/nutrition'
 import { recomputeScores } from '@/lib/scores-server'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 
 interface QuickLogBody {
   name: string
@@ -85,9 +86,10 @@ export async function POST(req: Request) {
   if (logErr) return fail('insert-meal-log', logErr)
 
   // ── Recompute summary and scores ────────────────────────────────────────
-  const date = dayKeyFromTimestamp(loggedAt)
-  try { await recomputeDailySummary(date) } catch (e) { return fail('recompute-summary', e) }
-  try { await recomputeScores(date) } catch (e) { return fail('recompute-scores', e) }
+  const periods = await loadTimeZonePeriods()
+  const date = dayKeyFromTimestamp(periods, loggedAt)
+  try { await recomputeDailySummary(date, periods) } catch (e) { return fail('recompute-summary', e) }
+  try { await recomputeScores(date, periods) } catch (e) { return fail('recompute-scores', e) }
 
   return Response.json({ ok: true, meal_log_id: log.id as string, date })
 }

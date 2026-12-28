@@ -21,6 +21,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { supaAdmin } from '@/lib/nutrition'
 import { recomputeScores } from '@/lib/scores-server'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
+import { localDate, type TimeZonePeriod } from '@/lib/localTime'
 import { OURA_WORKOUT_CUTOVER_DATE } from '@/lib/types'
 
 export const OURA_AUTHORIZE_URL = 'https://cloud.ouraring.com/oauth/authorize'
@@ -267,10 +269,11 @@ function localHHMM(iso: string | undefined): string | null {
   return m ? `${m[1]}:${m[2]}` : null
 }
 
-function berlinCalendarDate(iso: string | undefined): string | null {
+// Local calendar date of an instant, in the zone in force at that moment.
+function localCalendarDate(zones: readonly TimeZonePeriod[], iso: string | undefined): string | null {
   if (!iso) return null
   const t = new Date(iso)
-  return Number.isNaN(t.getTime()) ? null : t.toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' })
+  return Number.isNaN(t.getTime()) ? null : localDate(zones, t)
 }
 
 function periodMinutes(p: OuraSleepPeriod): number {
@@ -300,7 +303,8 @@ function normaliseStored(col: OuraOwnedColumn, v: unknown): string | number | nu
 
 // Pure mapping for one app date D. Returns only the columns Oura has an
 // opinion on for D; absent keys mean "leave untouched".
-export function mapOuraForDate(date: string, periods: OuraSleepPeriod[], readiness: OuraDailyReadiness[]): OuraOwnedValues {
+// zones: the time zone timeline (`periods` here are Oura sleep periods).
+export function mapOuraForDate(date: string, periods: OuraSleepPeriod[], readiness: OuraDailyReadiness[], zones: readonly TimeZonePeriod[]): OuraOwnedValues {
   const out: OuraOwnedValues = {}
   const valid = periods.filter(p => !IGNORED_SLEEP_TYPES.has(p.type ?? ''))
 
@@ -314,11 +318,11 @@ export function mapOuraForDate(date: string, periods: OuraSleepPeriod[], readine
     out.rhr = main.lowest_heart_rate ?? null
   }
 
-  // Naps: by Berlin calendar date of bedtime_start, NOT Oura's `day` (Oura
+  // Naps: by local calendar date of bedtime_start, NOT Oura's `day` (Oura
   // assigns evening naps to the next day).
   const naps = valid.filter(p =>
     p.type !== 'long_sleep'
-    && berlinCalendarDate(p.bedtime_start) === date
+    && localCalendarDate(zones, p.bedtime_start) === date
     && periodMinutes(p) >= MIN_NAP_MINUTES,
   )
   if (naps.length > 0) {
@@ -344,9 +348,10 @@ export async function syncOuraRange(startDate: string, endDate: string): Promise
   // Pad one day either side (evening naps carry Oura day D+1; day-boundary
   // periods), plus one more at the end because Oura's end_date can be exclusive.
   const fetchRange = { start_date: shiftIsoDate(startDate, -1), end_date: shiftIsoDate(endDate, 2) }
-  const [periods, readiness] = await Promise.all([
+  const [periods, readiness, zones] = await Promise.all([
     ouraGetAll<OuraSleepPeriod>('sleep', fetchRange),
     ouraGetAll<OuraDailyReadiness>('daily_readiness', fetchRange),
+    loadTimeZonePeriods(),
   ])
 
   const supabase = supaAdmin()
@@ -371,7 +376,7 @@ export async function syncOuraRange(startDate: string, endDate: string): Promise
     const result: OuraSyncDateResult = { date, changed: {}, scoresRecomputed: false }
     results.push(result)
 
-    const mapped = mapOuraForDate(date, periods, readiness)
+    const mapped = mapOuraForDate(date, periods, readiness, zones)
     const stored = storedByDate.get(date)
     const payload: OuraOwnedValues = {}
     for (const col of OURA_OWNED_COLUMNS) {
@@ -396,7 +401,7 @@ export async function syncOuraRange(startDate: string, endDate: string): Promise
     }
 
     try {
-      await recomputeScores(date)
+      await recomputeScores(date, zones)
       result.scoresRecomputed = true
     } catch (e) {
       console.error(`[oura] recomputeScores ${date} failed:`, describe(e))
@@ -411,7 +416,7 @@ export async function syncOuraRange(startDate: string, endDate: string): Promise
 // syncOuraWorkouts(startDate, endDate) replaces Health Auto Export's workout
 // import. Apple Watch workouts reach Oura via Apple Health; walks confirmed in
 // the Oura app come through the same endpoint. Rules:
-// - Only dates >= OURA_WORKOUT_CUTOVER_DATE (Berlin date of start_datetime).
+// - Only dates >= OURA_WORKOUT_CUTOVER_DATE (local date of start_datetime).
 // - One row per Oura workout, keyed by source = 'oura' + external_id = Oura id.
 // - Re-sync updates ONLY the Oura-owned columns (OURA_WORKOUT_COLUMNS) and only
 //   when they changed. zone3_plus_minutes and notes are never written after
@@ -557,8 +562,9 @@ export async function syncOuraWorkouts(startDate: string, endDate: string): Prom
   }
 
   await logStoredOuraScope()
+  const zones = await loadTimeZonePeriods()
 
-  // Same padding as syncOuraRange: Oura's `day` can differ from the Berlin
+  // Same padding as syncOuraRange: Oura's `day` can differ from the local
   // date of start_datetime, and end_date can be exclusive.
   const fetchStart = shiftIsoDate(from, -1)
   const fetchEnd = shiftIsoDate(endDate, 2)
@@ -599,11 +605,11 @@ export async function syncOuraWorkouts(startDate: string, endDate: string): Prom
   for (const w of workouts) {
     const startMs = timeMs(w.start_datetime)
     const endMs = timeMs(w.end_datetime)
-    const date = berlinCalendarDate(w.start_datetime)
+    const date = localCalendarDate(zones, w.start_datetime)
     if (date && (date < from || date > endDate)) {   // padding only
       workoutLog.push(`${describeWorkout(w)} → skipped: ${date < OURA_WORKOUT_CUTOVER_DATE
-        ? `before cutover ${OURA_WORKOUT_CUTOVER_DATE} (Berlin date ${date})`
-        : `outside requested range ${from}..${endDate} (Berlin date ${date}, fetch padding)`}`)
+        ? `before cutover ${OURA_WORKOUT_CUTOVER_DATE} (local date ${date})`
+        : `outside requested range ${from}..${endDate} (local date ${date}, fetch padding)`}`)
       continue
     }
     const result: OuraWorkoutSyncResult = { external_id: w.id ?? null, date, activity: w.activity ?? null, action: 'unchanged' }
@@ -741,7 +747,7 @@ export async function syncOuraWorkouts(startDate: string, endDate: string): Prom
   // Behavior score reads sessions (readiness fit, active calories).
   for (const date of [...changedDates].sort()) {
     try {
-      await recomputeScores(date)
+      await recomputeScores(date, zones)
     } catch (e) {
       console.error(`[oura] recomputeScores ${date} failed:`, describe(e))
     }
@@ -765,19 +771,15 @@ const OURA_WEBHOOK_EVENT_TYPES = ['create', 'update', 'delete'] as const
 const RENEW_WITHIN_MS = 7 * 24 * 60 * 60 * 1000
 export const OURA_RECENT_SYNC_DAYS = 3
 
-export function berlinToday(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' })
-}
-
-// Last N Berlin days ending today (today counts as one).
+// Last N local days ending today (today counts as one).
 export async function syncOuraRecentDays(days = OURA_RECENT_SYNC_DAYS): Promise<OuraSyncDateResult[]> {
-  const today = berlinToday()
+  const today = localDate(await loadTimeZonePeriods())
   return syncOuraRange(shiftIsoDate(today, -(days - 1)), today)
 }
 
 // Same window for workouts (clamped to OURA_WORKOUT_CUTOVER_DATE inside).
 export async function syncOuraWorkoutsRecentDays(days = OURA_RECENT_SYNC_DAYS): Promise<OuraWorkoutSyncResult[]> {
-  const today = berlinToday()
+  const today = localDate(await loadTimeZonePeriods())
   return syncOuraWorkouts(shiftIsoDate(today, -(days - 1)), today)
 }
 
@@ -896,6 +898,7 @@ export async function recomputeScoresForRange(
   endDate: string,
   alreadyRecomputed: Set<string> = new Set(),
 ): Promise<{ date: string; recomputed: boolean; error?: string }[]> {
+  const zones = await loadTimeZonePeriods()
   const out: { date: string; recomputed: boolean; error?: string }[] = []
   for (let date = startDate; date <= endDate; date = shiftIsoDate(date, 1)) {
     if (alreadyRecomputed.has(date)) {
@@ -903,7 +906,7 @@ export async function recomputeScoresForRange(
       continue
     }
     try {
-      await recomputeScores(date)
+      await recomputeScores(date, zones)
       out.push({ date, recomputed: true })
     } catch (e) {
       console.error(`[oura] recomputeScores ${date} failed:`, describe(e))

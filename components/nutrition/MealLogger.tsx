@@ -16,7 +16,8 @@
 import { animate, AnimatePresence, motion, useAnimationControls } from 'framer-motion'
 import { ImagePlus, Mic } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { atBerlinDate } from '@/lib/berlinTime'
+import { atLocalDate, localHHMM } from '@/lib/localTime'
+import { useTimeZone } from '@/components/TimeZoneProvider'
 
 // ─── Types (mirrors API responses) ────────────────────────────────────────
 interface NutrientsPer100g {
@@ -246,6 +247,7 @@ function MacroLine({
 
 // ─── Main component ──────────────────────────────────────────────────────
 export default function MealLogger({ onClose, onSaved, currentDate, initialScreen, editingMeal }: Props) {
+  const { periods } = useTimeZone()
   const [screen, setScreen] = useState<Screen>(editingMeal ? 'building' : (initialScreen ?? 'menu'))
   const [mealName, setMealName] = useState(editingMeal?.name ?? '')
   const [items, setItems] = useState<BuildingItem[]>((editingMeal?.items ?? []) as BuildingItem[])
@@ -337,9 +339,9 @@ export default function MealLogger({ onClose, onSaved, currentDate, initialScree
       // wall-clock time. Without this, meals logged while viewing a past date
       // are saved under today's date, then fetchDay() refreshes the past-date
       // view and finds nothing — the meal silently disappears.
-      // The time of day is Berlin's, so a past date across a DST change
-      // keeps the same clock time (not the UTC time of day).
-      const loggedAt = atBerlinDate(currentDate).toISOString()
+      // The time of day is local, read in the zone in force on that date, so a
+      // past date across a DST or time zone change keeps the same clock time.
+      const loggedAt = atLocalDate(periods, currentDate).toISOString()
       const body = isEstimate
         ? {
             name: mealName,
@@ -2988,7 +2990,8 @@ function ScreenConfirm({
     ? { calories: estimate.calories, protein: estimate.protein_g, carbs: estimate.carbs_g, fat: estimate.fat_g, fiber: estimate.fiber_g }
     : null
   const totals = estimateTotals ?? itemTotals
-  const time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })
+  const { periods } = useTimeZone()
+  const time = localHHMM(periods, new Date())
   const canSave = !saving && (isEstimate || items.length > 0)
 
   // Auto-suggest a meal name when none was pre-filled (no recipe or estimate name).

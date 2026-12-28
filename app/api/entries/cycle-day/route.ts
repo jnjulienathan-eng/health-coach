@@ -5,6 +5,7 @@
 
 import { NextResponse } from 'next/server'
 import { supaAdmin } from '@/lib/nutrition'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 import { deriveCycleDay } from '@/lib/db'
 
 // This handler takes no request params, so it's exactly the shape Next.js
@@ -15,6 +16,6 @@ export const revalidate = 0
 
 export async function GET() {
   // deriveCycleDay() never throws — resolves null on any query error.
-  const cycleDay = await deriveCycleDay(supaAdmin())
+  const cycleDay = await deriveCycleDay(await loadTimeZonePeriods(), supaAdmin())
   return NextResponse.json({ cycleDay })
 }

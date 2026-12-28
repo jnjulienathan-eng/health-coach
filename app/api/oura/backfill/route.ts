@@ -1,5 +1,5 @@
 // GET /api/oura/backfill — CRON_SECRET auth. Re-syncs OURA_START_DATE
-// (2026-09-17) → today (Berlin) via syncOuraRange(), then recomputes stored
+// (2026-09-17) → today (local date) via syncOuraRange(), then recomputes stored
 // scores for EVERY date in that range (not only dates whose inputs changed),
 // so stored scores reflect the current scoring model. Dates before
 // OURA_START_DATE keep their stored scores (forward-only). Idempotent, so
@@ -10,7 +10,9 @@
 // Vercel → Settings → Cron Jobs, where Julie can trigger it with "Run".
 
 import { NextRequest, NextResponse } from 'next/server'
-import { berlinToday, describe, isAuthorizedCron, recomputeScoresForRange, syncOuraRange, syncOuraWorkouts } from '@/lib/oura'
+import { describe, isAuthorizedCron, recomputeScoresForRange, syncOuraRange, syncOuraWorkouts } from '@/lib/oura'
+import { localDate } from '@/lib/localTime'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 import { OURA_START_DATE, OURA_WORKOUT_CUTOVER_DATE } from '@/lib/types'
 
 export const dynamic = 'force-dynamic'
@@ -24,7 +26,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   try {
-    const today = berlinToday()
+    const today = localDate(await loadTimeZonePeriods())
     const workouts = OURA_WORKOUT_CUTOVER_DATE <= today ? await syncOuraWorkouts(OURA_WORKOUT_CUTOVER_DATE, today) : []
     const results = await syncOuraRange(BACKFILL_START, today)
     const done = new Set(results.filter(r => r.scoresRecomputed).map(r => r.date))

@@ -10,6 +10,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { supaAdmin } from '@/lib/nutrition'
+import { loadTimeZonePeriods } from '@/lib/timeZone'
 import { loadEntry, loadRecentEntries, loadAllEntries, saveEntry } from '@/lib/db'
 import type { DailyEntry } from '@/lib/types'
 
@@ -35,7 +36,7 @@ export async function GET(req: NextRequest) {
     if (days) {
       const n = parseInt(days, 10)
       if (!Number.isFinite(n)) return NextResponse.json({ error: 'days must be a number' }, { status: 400 })
-      return NextResponse.json(await loadRecentEntries(n, client))
+      return NextResponse.json(await loadRecentEntries(n, await loadTimeZonePeriods(), client))
     }
     if (date) {
       return NextResponse.json(await loadEntry(date, client))
