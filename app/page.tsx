@@ -1,7 +1,6 @@
 'use client'
 
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { getVo2SparklineData, saveVo2Reading, saveCardioReading, saveHba1cReading, getVo2Rolling60DayAvg, saveBodyScanReading, getBodyCompositionData } from '@/lib/db'
 import { emptyEntry, scoreColor, scoreLabel, OURA_START_DATE } from '@/lib/types'
 import type { DailyEntry, GoalsData, BiomarkerReading, HealthAppointment, Glp1Injection, BodyCompositionData, CgmReading } from '@/lib/types'
 import { computeTrainingLoad, computeTrainingLoadHistory } from '@/lib/trainingLoad'
@@ -1393,6 +1392,32 @@ async function fetchGoalsData(): Promise<GoalsData> {
   return res.json()
 }
 
+// biomarker_readings — /api/biomarkers. The server decides what "today" is.
+async function fetchBiomarkers<T>(part: 'vo2-sparkline' | 'vo2-average' | 'body-composition'): Promise<T> {
+  const res = await fetch(`/api/biomarkers?part=${part}`, { cache: 'no-store' })
+  if (res.status === 401) reportSignedOut()
+  if (!res.ok) throw new Error(`Failed to load ${part}: ${res.status}`)
+  return res.json()
+}
+const fetchVo2Sparkline    = () => fetchBiomarkers<BiomarkerReading[]>('vo2-sparkline')
+const fetchVo2Average      = () => fetchBiomarkers<number | null>('vo2-average')
+const fetchBodyComposition = () => fetchBiomarkers<BodyCompositionData>('body-composition')
+
+// The message is what the HbA1c form shows, whatever went wrong.
+async function postBiomarkers(
+  date: string,
+  values: { vo2_max: number } | { ldl: number; hdl: number } | { hba1c: number } | { smm_kg: number }
+): Promise<void> {
+  const res = await fetch('/api/biomarkers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date, values }),
+    cache: 'no-store',
+  }).catch(() => null)
+  if (res?.status === 401) reportSignedOut()
+  if (!res?.ok) throw new Error('Save failed')
+}
+
 // cgm_readings — read-only, service-role via /api/cgm. Optional `source`
 // filters to that source (e.g. 'GlucosePhone', the HAE daily-average feed) —
 // see BODYCIPHER.md.
@@ -1775,7 +1800,7 @@ function App() {
 
   // Load goals data for long-term goals + health calendar (from GoalsTab)
   useEffect(() => {
-    getVo2Rolling60DayAvg(todayStr()).then(setVo2RollingAvg).catch(console.error)
+    fetchVo2Average().then(setVo2RollingAvg).catch(console.error)
     fetchGoalsData()
       .then(async d => {
         if (d.appointments.length === 0 && !seededAppointmentsRef.current) {
@@ -1949,7 +1974,7 @@ function App() {
   const hdl        = goalsLatestBiomarker('hdl')
   const hba1c      = goalsLatestBiomarker('hba1c')
 
-  // Body Composition v3 card sources its own data via getBodyCompositionData()
+  // Body Composition v3 card sources its own data via fetchBodyComposition()
   // (bodyComp state, loaded in handleBodyCompToggle below) rather than
   // goalsData.biomarkers — see lib/db.ts.
 
@@ -1964,7 +1989,7 @@ function App() {
     setVo2Expanded(true)
     if (!vo2SparklineLoaded) {
       try {
-        const sparkline = await getVo2SparklineData(todayStr())
+        const sparkline = await fetchVo2Sparkline()
         setVo2Sparkline(sparkline)
         setVo2SparklineLoaded(true)
       } catch (e) {
@@ -1986,10 +2011,10 @@ function App() {
     if (isNaN(val)) return
     setVo2Saving(true)
     try {
-      await saveVo2Reading(val, vo2EntryDate)
+      await postBiomarkers(vo2EntryDate, { vo2_max: val })
       const [fresh, sparkline] = await Promise.all([
         fetchGoalsData(),
-        getVo2SparklineData(todayStr()),
+        fetchVo2Sparkline(),
       ])
       setGoalsData(fresh)
       setVo2Sparkline(sparkline)
@@ -2015,7 +2040,7 @@ function App() {
     setBodyCompExpanded(true)
     if (!bodyCompLoaded) {
       try {
-        const data = await getBodyCompositionData(todayStr())
+        const data = await fetchBodyComposition()
         setBodyComp(data)
         setBodyCompLoaded(true)
       } catch (e) {
@@ -2039,14 +2064,14 @@ function App() {
     setMuscleSaving(true)
     setMuscleError(null)
     try {
-      await saveBodyScanReading('smm_kg', val, 'kg', d)
-      const fresh = await getBodyCompositionData(todayStr())
+      await postBiomarkers(d, { smm_kg: val })
+      const fresh = await fetchBodyComposition()
       setBodyComp(fresh)
       setMuscleEditOpen(false)
       setMuscleEditValue('')
       setMuscleEditDate('')
-    } catch (e) {
-      setMuscleError(e instanceof Error ? e.message : 'Save failed')
+    } catch {
+      setMuscleError('Save failed')
     } finally {
       setMuscleSaving(false)
     }
@@ -2076,7 +2101,7 @@ function App() {
     if (isNaN(ldlN) || isNaN(hdlN) || !cardioEntryDate) return
     setCardioSaving(true)
     try {
-      await saveCardioReading(ldlN, hdlN, cardioEntryDate)
+      await postBiomarkers(cardioEntryDate, { ldl: ldlN, hdl: hdlN })
       const fresh = await fetchGoalsData()
       setGoalsData(fresh)
       setCardioEntryOpen(false)
@@ -2095,7 +2120,7 @@ function App() {
     setHba1cSaving(true)
     setHba1cError(null)
     try {
-      await saveHba1cReading(val, date)
+      await postBiomarkers(date, { hba1c: val })
       setHba1cEntryOpen(false)
       setHba1cValueInput('')
       setHba1cDateInput('')

@@ -1,9 +1,14 @@
 # BODYCIPHER
 _Single source of truth. Read at the start of every Claude Code session. Update at the end of every session._
-_Last updated: December 28, 2026 (Login, session 1 of 2, branch `feat/login`). BodyCipher is now closed to everyone who isn't signed in: one password, one signed cookie per device, checked in one place (`proxy.ts`). See LOGIN.
+_Last updated: December 30, 2026 (Login, session 2 of 2, branch `feat/biomarkers-server`). Nothing in the browser talks to Supabase directly any more. The last direct calls, all on `biomarker_readings`, go through a new route behind the login. No visual, scoring or data changes.
+- **New:** `app/api/biomarkers/route.ts`. See DATA MODEL → `biomarker_readings`.
+- **Removed:** the public-key client in `lib/db.ts`, the unused GLP-1 functions and `fetch30DayHistory` there, `components/GoalsTab.tsx`, `HistoryTab.tsx`, `DashboardTab.tsx`, `utils/supabase/*`, and the packages `recharts` and `@supabase/ssr`.
+- **Still to do, by Julie:** once this is live, run the SQL script that closes every table to the public key. The 20 tables are listed under RLS.
+- **Tests:** 52 new, total 423. No migration before deploying._
+_Previous update: December 28, 2026 (Login, session 1 of 2, branch `feat/login`). BodyCipher is now closed to everyone who isn't signed in: one password, one signed cookie per device, checked in one place (`proxy.ts`). See LOGIN.
 - **Connectors** need Julie's sign-in and an "Allow" tap. Every connector token issued before this is refused, so Claude has to be connected again once. See MCP SERVER → OAuth 2.1 layer.
 - **New variables:** `APP_PASSWORD` and `SESSION_SECRET`. Without them the app refuses everything except the routes with their own key.
-- **Still open:** tables the browser reaches directly through Supabase. That is session 2; the list is in BACKLOG.
+- **Left for session 2:** tables the browser reached directly through Supabase.
 - **Tests:** 182 new, total 371. No migration._
 _Previous update: December 28, 2026 (Session 2 of 2: switching time zone, branch `feat/time-zone-switch`). When a device's clock differs from the app's current zone, the Today tab asks once whether to switch. One tap adds a row to `time_zone_periods` and every device follows. Nothing ever switches without a tap.
 - **New:** `POST` and `DELETE /api/time-zone`, the banner, the zone label under the date with its sheet, and undo. See TIME ZONE SWITCH.
@@ -173,7 +178,7 @@ See SCORING MODEL, Coach Tab and "Oura Ring sleep sync". Previous session: Oura 
 - **On focus** the periods are re-read. If the app was showing today and the local date has changed, it moves to the new today; a date Julie navigated to is left alone.
 - **Never** use `new Date().getHours()`, `toLocaleTimeString()` without a zone, or `toISOString().slice(0, 10)` of "now" for a local date or time.
 **Sections:** `components/sections/` — SleepSection, TrainingSection, NutritionSection, HydrationSection, SupplementsSection, Glp1Section (+ named export `Glp1RefillCard`, not date-navigable), ContextSection
-**Other components:** `components/ExploreTab.tsx`, `components/DashboardTab.tsx` (not imported, preserved on disk), `components/HistoryTab.tsx` (not imported, preserved on disk), `components/GoalsTab.tsx` (not imported, preserved on disk), `components/SplashScreen.tsx`
+**Other components:** `components/ExploreTab.tsx`, `components/SplashScreen.tsx`
 
 ---
 
@@ -438,7 +443,7 @@ Original Oct 15 text: Training sessions now come from Oura's `/v2/usercollection
 | 2 | Explore | `ExploreTab` (replaced Coach, Oct 28, 2026) | Live — Phase 2 UI; coach questions (Phase 3) not built |
 | 3 | Dashboard | Inline in app/page.tsx (charts + history list) | Live — design Step 6 complete |
 
-Default active tab: 0 (Today). GoalsTab, DashboardTab, and HistoryTab components preserved on disk but removed from the tab bar and no longer imported in app/page.tsx.
+Default active tab: 0 (Today). The old GoalsTab, DashboardTab and HistoryTab components were deleted Dec 30, 2026; their content lives in app/page.tsx.
 
 ### UI fixes (May 11, 2026 — BUGs 5, 6, 7)
 
@@ -537,7 +542,7 @@ All six Today tab accordions restyled to match DESIGN.md tokens:
 6. **Long-term Goals section** — VO2 Max (spectrum bar + sparkline), Cardiovascular Health (LDL/HDL spectrums + ratio trend), Glucose Stability (5-row rebuild — Waking Glucose, Day Average, Meal Spikes Today, Low Events Today, HbA1c; see the dedicated "Glucose Stability card rebuilt to 5 rows" entry below for detail); copied from GoalsTab
 7. Saved confirmation toast
 
-All new state, effects, and handlers for the above sections live in `app/page.tsx` (`App` component). GoalsTab.tsx and DashboardTab.tsx are unchanged — copy only.
+All new state, effects, and handlers for the above sections live in `app/page.tsx` (`App` component). The components it was copied from (GoalsTab, DashboardTab) were deleted Dec 30, 2026.
 
 **Sleep section**
 - Fields: duration (min), HRV (ms), RHR (bpm), bedtime, rested score (1–5), nap duration (min), fasting glucose (mmol/L, optional)
@@ -668,7 +673,7 @@ Replaces the card described above wholesale. The v2 card told several small stor
 1. **Hero** — current weight, 36px mono value + "kg" (same treatment the v2 card used).
 2. **Tinted container** (`--color-navy-tint` background) — _fat/lean split replaced October 15, 2026 by fat mass / muscle % change, see the next section_ — holding two rows: total change ("−9.5 kg · Since 15 Feb · 86.2 kg") and the fat/lean split — a stacked horizontal bar (fat navy, lean & water amber, second segment always labelled "Lean & water", never "Other") scoped to anchor B ("Of the 3.0 kg lost since your first body scan on 18 Aug"), with the two signed kg figures below it. Bar width clamps 0–100%; a `fatShare` above 100% (lean gained while fat fell) clamps the bar at 100% and reads the second figure as a gain (e.g. "+0.4 kg lean & water") — a good outcome, not a broken bar. If `|deltaWeight| ≤ 0.1kg` (or no paired data exists at all yet), the bar is replaced by a single muted line rather than dividing by near-zero.
 3. **Three tiles** (`--color-navy-tint`, except Muscle) — Muscle (amber-tinted via new `--color-amber-tint` token, the only tappable tile, latest `smm_kg` + a band pill), Body fat (latest `body_fat_pct` + static "→ 24%" reference), Waist (latest `waist_cm` + static "→ 79 cm" reference, same constant the chart 2 target line uses). **Muscle band thresholds are estimates** — below 22kg "Below normal" (`--color-danger`), 22–26kg "Normal" (`--color-navy`), above 26kg "Above normal" (`--color-navy`) — read off the InBody unit's own on-screen band positions, which carry no numeric scale of their own; treat these as approximate until a better source turns up.
-4. **Muscle inline entry form** — opened by tapping the Muscle tile or the footer's "Log muscle" action (same handler, `openMuscleEntry`). Value + date (defaults to today), saves via `saveBodyScanReading('smm_kg', value, 'kg', recordedOn)`, refetches `getBodyCompositionData()` on success.
+4. **Muscle inline entry form** — opened by tapping the Muscle tile or the footer's "Log muscle" action (same handler, `openMuscleEntry`). Value + date (defaults to today), saves via `POST /api/biomarkers`, refetches the body composition data on success.
 5. **Chart 1** — fat mass (navy) + `smm_kg` (amber) on one shared kg axis, 60-day full density, `BodyCompFatMuscleChart` (`app/page.tsx`). Each line is segmented around its own null gaps independently — the two series don't share every date. Tap-to-reveal follows the VO2 sparkline pattern: fixed label position in reserved top headroom, active dot enlarges, `textAnchor` flips near the edges, tapping empty space clears.
 6. **Chart 2** — waist (navy), same 60-day full-density shape, `BodyCompWaistChart`, with a dashed amber target line at 79cm (`WAIST_TARGET_CM`) and a navy tick at the chart's right edge. **The "target 79" text label is pinned in fixed top-left headroom, decoupled from the line's actual x/y** — found during manual verification against live data that real waist readings sit close to the target value, so a label drawn at the target's true position collided with the recent-data dot cluster (same reason the Dashboard `HrvChart`'s baseline label is pinned in fixed screen space rather than at the baseline's own y, not a new pattern).
 7. **Footer** — "Synced from Apple Health · {date of the latest weight reading}" (`bodyComp.currentWeightDate`, added to `BodyCompositionData` alongside `currentWeight`) + a "Log muscle" action.
@@ -788,7 +793,7 @@ Supersedes the fat/lean split in v3 item 2 above. The **headline row is unchange
 - **⚠️ Known bug, flagged Sept 7, 2026 (found during RLS fix session 2 branch-preview testing, unrelated to RLS) — BEHAV/OUTC columns don't match the Today tab's numbers for the same date.** `HistoryRow` (`app/page.tsx`) computes these by calling `behaviorScore(entry)`/`outcomeScore(entry)` from `lib/scores.ts` with no extra arguments, which silently falls back to `nutritionSummary = undefined` (drops the entire 30%-weighted nutrition component from Behavior Score), `hrvBaseline = 88` (fixed, not the real rolling 28-day median), and `bedtimeTarget = '21:45'` (fixed, not the real rolling 30-day average) — a materially different, simplified calculation from the authoritative stored `behavior_score`/`outcome_score` columns the Today tab reads via `/api/scores`. Present since the History/Dashboard merge, commit `7c0cd7c`, April 30, 2026 (confirmed via `git log -S`) — predates both RLS sessions, not something either introduced. Not fixed as part of the RLS work; needs its own decision (show the stored value per row instead, or thread the real baselines/nutrition summary into the client recompute) before it's touched.
 - Data source: `dashEntries` (already loaded by the Today tab's `loadRecentEntries(30)` effect) reused for the Training Load card and the sleep/training chart computation (and, until Oct 29, 2026, the HRV chart). `loadAllEntries()` added separately for the history list.
 - **Protein and Fiber charts (updated May 1, 2026):** Read from `daily_nutrition_summary` via `GET /api/nutrition/chart?days=31` (service-role admin client, bypasses RLS). Stored in `nutritionSummaries` state as a `Record<string, { protein, fiber }>` keyed by plain YYYY-MM-DD strings using `.slice(0, 10)`. Chart arrays are built from an **independent 30-consecutive-date range** (`nutritionChart30`) ending at `currentDate`, not from `dashEntries`/`chart30` — so bars show even on dates where `daily_entries` has no row. Date generation uses `Date.UTC` arithmetic + `.toISOString().slice(0, 10)` with no local-timezone shift; map lookup is a direct string key comparison. Legacy `daily_entries.total_protein` / `total_fiber` columns are no longer read by the charts.
-- DashboardTab.tsx no longer imported — content fully inlined in app/page.tsx. Component preserved on disk.
+- Content fully inlined in app/page.tsx. DashboardTab.tsx was deleted Dec 30, 2026.
 
 ---
 
@@ -826,7 +831,7 @@ Glucose stability expanded state (June 22, 2026):
 ### History Tab — NOT IN NAV (removed April 30, 2026)
 
 - Chronological entries, expandable, color-coded scores. Component preserved on disk.
-- History content is now inlined at the bottom of the Dashboard tab in app/page.tsx. HistoryTab.tsx is the source but is not imported.
+- History content is now inlined at the bottom of the Dashboard tab in app/page.tsx. HistoryTab.tsx, the source, was deleted Dec 30, 2026.
 
 ---
 
@@ -878,6 +883,8 @@ Glucose stability expanded state (June 22, 2026):
 
 - `USDA_API_KEY` — server-side only
 - `SUPABASE_SERVICE_ROLE_KEY` — server-side only
+- `NEXT_PUBLIC_SUPABASE_URL` — still needed: `supaAdmin()` reads it on the server. Despite its prefix it no longer reaches the browser bundle.
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY` — unused since Dec 30, 2026. Nothing in the code reads it.
 - `NUTRITION_USER_ID` — UUID for all nutrition rows, read via `nutritionUserId()` in lib/nutrition.ts
 - `ANTHROPIC_API_KEY` — used by /api/nutrition/estimate and /api/goals/greeting, server-side only
 - `HEALTH_IMPORT_SECRET` — API key checked against `x-api-key` header on /api/health-import. Server-side only.
@@ -1470,7 +1477,7 @@ Confirmed columns (verified April 28, 2026):
 
 ### Activity icons (canonical mapping)
 
-Used consistently in `TrainingSection.tsx` and `HistoryTab.tsx`:
+Used consistently in `TrainingSection.tsx` and the History list in `app/page.tsx`:
 Run / Outdoor Run / Indoor Run → 🏃 | Walk / Outdoor Walk / Indoor Walk → 🚶 | Cycling / Outdoor Cycling / Indoor Cycling → 🚴 | Swim / Pool Swim → 🏊 | Strength / eGym → 🏋️ | Rowing → 🚣 | Elliptical → 〇 | Yoga / Pilates → 🧘 | Hiking → 🥾 | HIIT → ⚡ | anything else → 🏅
 
 Sessions joined at read time via `loadSessionsForDates()` in lib/db.ts.
@@ -1496,6 +1503,11 @@ Sessions joined at read time via `loadSessionsForDates()` in lib/db.ts.
 - user_id, marker (text), value (numeric), unit (text), recorded_on (date)
 - markers in use: 'vo2_max', 'ldl', 'hdl', 'hba1c', 'weight' (unit 'kg' — webhook-written, overwrite-on-change, see HAE mapping note above), 'body_fat_pct' (unit '%' — webhook-written, overwrite-on-change, same as weight, as of 29 Aug 2026), 'waist_cm' (unit 'cm' — webhook-written, overwrite-on-change, same as weight, as of 29 Aug 2026), 'smm_kg' (unit 'kg' — manual-only, no webhook path; HealthKit has no skeletal muscle mass type; written via saveBodyScanReading() from the Body Composition card's Muscle tile, added 29 Aug 2026)
 - **'visceral_fat_l' — dead marker (as of 29 Aug 2026).** Rows retained in the table, unread — dropped from `getGoalsData()`'s `.in('marker', [...])` filter, same dead-column convention as `phosphatidylserine_taken`/`dim_taken` on `daily_entries`. The unit is wrong for InBody-sourced readings (InBody reports visceral fat as a 1–20 *level*, not litres — the `'L'` unit only matches the one seca clinic scan reading, 1.3 L, that predates the InBody data). Anyone re-wiring this marker must settle the unit mismatch first — either normalize InBody's level onto a comparable scale or store the two sources under different markers.
+- **Route (added Dec 30, 2026):** `app/api/biomarkers/route.ts`, service role, never cached, behind the login.
+  - `GET ?part=vo2-sparkline | vo2-average | body-composition` returns what `getVo2SparklineData()`, `getVo2Rolling60DayAvg()` and `getBodyCompositionData()` in `lib/db.ts` return. One part per request, because the cards load and fail separately. "Today" comes from the time zone timeline.
+  - `POST { date, values }`, where `values` is exactly one of `{ vo2_max }`, `{ ldl, hdl }`, `{ hba1c }`, `{ smm_kg }`. Every value must be a number above 0; the date must be real and not after local today; anything else is a 400. The server sets `user_id` and the unit.
+  - VO2, LDL + HDL and HbA1c insert, so a second reading on one date is a 409. Muscle mass replaces that date's value. The HbA1c and muscle forms show "Save failed" for any error; VO2 and cardio only log it to the console. Both as before.
+  - `app/page.tsx` calls it through `fetchBiomarkers` and `postBiomarkers`. Weight, body fat and waist still arrive through the health import.
 - unique constraint on `(user_id, marker, recorded_on)` — already existed before the Body Composition card (confirmed via the pre-existing `vo2_max` insert-only-if-absent 23505 skip logic); no migration needed for the new markers above.
 
 ### `push_subscriptions`
@@ -1535,7 +1547,7 @@ Stores Web Push device subscriptions for server-initiated notifications.
 - No RLS mentioned in the migration. **RLS is now ENABLED as of session 1's merge** — Julie confirmed the `/api/glp1` route on the branch preview and enabled it herself in Supabase. This table's leg of the RLS fix is complete; it is the first of the four flagged tables fully closed out.
 - 24-injection course, tracked client-side (`COURSE_LENGTH = 24` in `Glp1Section.tsx`) — not enforced at the DB level.
 - Surfaced on the Today tab — see GLP-1 card under Today Tab above.
-- **Route (added Sept 7, 2026, session 1):** `app/api/glp1/route.ts` — `GET` (list, ordered by date ascending) and `POST` (`{ date, dose_mg?, notes? }`, assigns `injection_number = max+1`), both via `supaAdmin()`. `app/page.tsx`'s `loadGlp1`/`handleLogGlp1` call this route via `fetch()` instead of talking to Supabase directly from the browser. `lib/db.ts`'s `loadGlp1Injections()`/`logGlp1Injection()` (the functions this route's logic was ported from) remain in place but unused, flagged with a comment — do not re-wire them now that RLS is on; the anon client can no longer read this table.
+- **Route (added Sept 7, 2026, session 1):** `app/api/glp1/route.ts` — `GET` (list, ordered by date ascending) and `POST` (`{ date, dose_mg?, notes? }`, assigns `injection_number = max+1`), both via `supaAdmin()`. `app/page.tsx`'s `loadGlp1`/`handleLogGlp1` call this route via `fetch()` instead of talking to Supabase directly from the browser. The functions it was ported from (`loadGlp1Injections()`/`logGlp1Injection()` in `lib/db.ts`) were deleted Dec 30, 2026.
 - **Bug fix (Sept 17, 2026) — "doses left" / "Dose X of Y" didn't update after manually deleting duplicate rows in Supabase.** Root cause: `Glp1Section.tsx`'s `computeGlp1Status()` (badge) and `Glp1RefillCard` (refill warning) both derived their dose count from `max(injection_number)` across the loaded rows, not `injections.length`. `injection_number` is assigned once at insert time (`max existing + 1`, see above) and is never renumbered — so deleting a row directly in Supabase (outside the app's own POST logic) leaves the remaining rows' `injection_number` values untouched, and the displayed count drifts from the real row count whenever the deleted row wasn't the one holding the current max. Not a caching/ISR issue — `/api/glp1`'s `GET` already has `dynamic = 'force-dynamic'` + `revalidate = 0` and the client fetch is plain, no `cache` option. **Fix:** both `computeGlp1Status()`'s `doseNumber` and `Glp1RefillCard`'s dose count now use `injections.length` (actual row count for `user_id = 'julie'`) instead of `max(injection_number)`. `injection_number` itself is unchanged — still assigned at insert time for logging-order purposes (e.g. backfilled dates) — this fix only changes what feeds the progress/refill display.
 
 ### `cgm_readings` (added Sept 7, 2026 — CGM integration prep; real write path added Sept 7, 2026, later same day; read path added Sept 7, 2026, later same day; table confirmed live + source filter added Sept 8, 2026)
@@ -1679,6 +1691,12 @@ See Nutrition section above. Eight tables: food_items, meal_logs, meal_log_items
 
 ### RLS
 
+**Status, Dec 30, 2026: the browser no longer uses Supabase at all.** There is no client with a public key in the code; `lib/supabase-access.test.ts` fails if one comes back. Every function in `lib/db.ts` takes its client as a required argument, so forgetting it is a compile error. After `next build`, `.next/static` contains neither the Supabase address nor the key's name or value.
+
+**All 20 tables the server uses, each reached only with the service role:** `biomarker_readings`, `cgm_readings`, `daily_entries`, `daily_nutrition_summary`, `explore_answers`, `explore_tags`, `food_items`, `glp1_injections`, `health_appointments`, `meal_log_items`, `meal_logs`, `meal_template_items`, `meal_templates`, `oura_tokens`, `push_subscriptions`, `recipe_ingredients`, `recipes`, `time_zone_periods`, `training_sessions`, `user_profiles`. No database functions, storage or realtime are used.
+
+**Next, by Julie, once this is live:** a SQL script closes all of them to the public key at once (`anon` and `authenticated`). It must leave `service_role` its rights. Nothing in the app breaks, except a page still open from before the deploy, which needs one reload. The notes below are the history up to then; their "RLS must not be enabled until…" conditions no longer apply, since no browser call is left.
+
 - Nutrition tables: user_id = auth.uid() (bypassed server-side via service role)
 - Legacy tables (daily_entries, training_sessions, health_appointments, glp1_injections): user_id = 'julie' (text). Originally all four had RLS disabled, flagged by Supabase as a critical "RLS Disabled in Public" warning. Do not enable RLS on any still-disabled table below without first confirming every remaining anon-key call site for it is gone — see the multi-session fix status below and the changelog at the top of this file.
 - **RLS security fix — status as of Sept 7, 2026 (session 3 of a multi-session plan):**
@@ -1696,25 +1714,13 @@ See Nutrition section above. Eight tables: food_items, meal_logs, meal_log_items
 
 ## BACKLOG
 
-### Login, session 2 — tables the browser reaches directly (open, flagged Dec 28, 2026)
+### Login, session 2 — close the tables to the public key (code done Dec 30, 2026; closed once Julie has run the script)
 
-The login does not protect these. The anon key is in the app's public JavaScript, and Supabase answers it without passing `proxy.ts`.
+The code no longer uses the public key, see RLS above. Until the script has run, anyone holding the key can still read and write any table that is open to it, without passing `proxy.ts`.
 
-**Live calls, all on `biomarker_readings`** (`lib/db.ts` → called in `app/page.tsx`):
-
-| Function | `lib/db.ts` | `app/page.tsx` | |
-|---|---|---|---|
-| `getVo2SparklineData` | 569 | 1967, 1992 | read |
-| `getBodyCompositionData` | 598, 605, 613, 639 | 2018, 2043 | read |
-| `getVo2Rolling60DayAvg` | 726 | 1778 | read |
-| `saveVo2Reading` | 939 | 1989 | write |
-| `saveCardioReading` | 956 | 2079 | write |
-| `saveHba1cReading` | 968 | 2098 | write |
-| `saveBodyScanReading` | 993 | 2042 | write |
-
-**Dead code that would do the same if used again:** `components/GoalsTab.tsx:4`, `components/HistoryTab.tsx:4`, `components/DashboardTab.tsx:12` (`daily_entries`, `training_sessions`, `health_appointments`, `biomarker_readings`), and `loadGlp1Injections` / `logGlp1Injection` (`lib/db.ts` 523, 540, 550).
-
-**Check in Supabase as well:** any table without RLS, or with a policy or grant for `anon`, can be read with that key even if the app never does so. Notes in this file say that of `daily_entries`, `training_sessions`, `health_appointments` and `user_profiles`.
+1. Merge `feat/biomarkers-server` and wait until it is live.
+2. Run the SQL script in Supabase. Not before: the old version needs the open tables.
+3. Reload the app; check that the VO2 Max and Body Composition cards load and one save works. Then delete this entry.
 
 ### Resolved Dec 28, 2026 — routes had no auth
 

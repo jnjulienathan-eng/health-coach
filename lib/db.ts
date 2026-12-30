@@ -1,12 +1,11 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import type { DailyEntry, TrainingSession, Symptom, BiomarkerReading, HealthAppointment, GoalsData, Glp1Injection, BodyCompositionData, CgmReading } from './types'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import type { DailyEntry, TrainingSession, Symptom, BiomarkerReading, HealthAppointment, GoalsData, BodyCompositionData, CgmReading } from './types'
 import { emptyEntry, OURA_START_DATE } from './types'
 import { addDays, localDate, localDayKey, localWallClockToUtc, type TimeZonePeriod } from './localTime'
 
-export const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-)
+// Server only. Every function takes the client as an argument, and every caller
+// passes supaAdmin() (lib/nutrition.ts). There is no client with a public key
+// any more: the browser goes through the API routes, behind the login.
 
 // ─── rowToEntry: flat Supabase row + sessions → DailyEntry ────────
 export function rowToEntry(row: Record<string, unknown>, sessions: TrainingSession[] = []): DailyEntry {
@@ -121,7 +120,7 @@ export function rowToEntry(row: Record<string, unknown>, sessions: TrainingSessi
 }
 
 // ─── Load training sessions for a set of dates ────────────────────
-export async function loadSessionsForDates(dates: string[], client: SupabaseClient = supabase): Promise<Record<string, TrainingSession[]>> {
+export async function loadSessionsForDates(dates: string[], client: SupabaseClient): Promise<Record<string, TrainingSession[]>> {
   if (!dates.length) return {}
   const { data, error } = await client
     .from('training_sessions')
@@ -157,11 +156,8 @@ export async function loadSessionsForDates(dates: string[], client: SupabaseClie
 // RLS fix, session 2 (Sept 2026): these seven functions are no longer
 // called directly from the browser. app/page.tsx now calls
 // app/api/entries/* and app/api/goals/* instead, which call these with
-// the service-role client. The `client` param defaults to the anon
-// `supabase` above only so the functions still type-check standalone —
-// nothing should rely on that default going forward. Do not re-wire
-// these back to a direct browser import once RLS is enabled.
-export async function saveEntry(entry: DailyEntry, client: SupabaseClient = supabase): Promise<void> {
+// the service-role client.
+export async function saveEntry(entry: DailyEntry, client: SupabaseClient): Promise<void> {
   const cycleDay = (entry.context as unknown as Record<string, unknown>).cycle_day as number | undefined
 
   const flat = {
@@ -300,7 +296,7 @@ export async function saveEntry(entry: DailyEntry, client: SupabaseClient = supa
 }
 
 // ─── loadEntry ────────────────────────────────────────────────────
-export async function loadEntry(date: string, client: SupabaseClient = supabase): Promise<DailyEntry> {
+export async function loadEntry(date: string, client: SupabaseClient): Promise<DailyEntry> {
   const [rowResult, sessionsMap] = await Promise.all([
     client.from('daily_entries').select('*').eq('date', date).maybeSingle(),
     loadSessionsForDates([date], client),
@@ -312,7 +308,7 @@ export async function loadEntry(date: string, client: SupabaseClient = supabase)
 }
 
 // ─── loadAllEntries ───────────────────────────────────────────────
-export async function loadAllEntries(client: SupabaseClient = supabase): Promise<DailyEntry[]> {
+export async function loadAllEntries(client: SupabaseClient): Promise<DailyEntry[]> {
   const { data, error } = await client
     .from('daily_entries')
     .select('*')
@@ -327,7 +323,7 @@ export async function loadAllEntries(client: SupabaseClient = supabase): Promise
 
 // ─── loadRecentEntries ────────────────────────────────────────────
 // The last N days, counted back from today's local date.
-export async function loadRecentEntries(days: number, periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<DailyEntry[]> {
+export async function loadRecentEntries(days: number, periods: readonly TimeZonePeriod[], client: SupabaseClient): Promise<DailyEntry[]> {
   const sinceStr = addDays(localDate(periods), -days)
 
   const { data, error } = await client
@@ -344,7 +340,7 @@ export async function loadRecentEntries(days: number, periods: readonly TimeZone
 }
 
 // ─── isSleepLogged ────────────────────────────────────────────────
-export async function isSleepLogged(date: string, client: SupabaseClient = supabase): Promise<boolean> {
+export async function isSleepLogged(date: string, client: SupabaseClient): Promise<boolean> {
   const { data, error } = await client
     .from('daily_entries')
     .select('hrv, sleep_duration_min')
@@ -357,7 +353,7 @@ export async function isSleepLogged(date: string, client: SupabaseClient = supab
 }
 
 // ─── deriveCycleDay ───────────────────────────────────────────────
-export async function deriveCycleDay(periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<number | null> {
+export async function deriveCycleDay(periods: readonly TimeZonePeriod[], client: SupabaseClient): Promise<number | null> {
   const yStr = addDays(localDate(periods), -1)   // yesterday, local
 
   const { data } = await client
@@ -385,7 +381,7 @@ export interface BreakfastTemplate {
 }
 
 // ─── getGoalsData ─────────────────────────────────────────────────
-export async function getGoalsData(periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<GoalsData> {
+export async function getGoalsData(periods: readonly TimeZonePeriod[], client: SupabaseClient): Promise<GoalsData> {
   const today = localDate(periods)
   const since7dStr = addDays(today, -7)
 
@@ -442,16 +438,13 @@ export async function getGoalsData(periods: readonly TimeZonePeriod[], client: S
 // RLS fix, session 3 (Sept 2026): these three functions are no longer
 // called directly from the browser. app/page.tsx now calls
 // app/api/health-appointments instead, which calls these with the
-// service-role client. The `client` param defaults to the anon
-// `supabase` above only so the functions still type-check standalone —
-// nothing should rely on that default going forward. Do not re-wire
-// these back to a direct browser import once RLS is enabled.
+// service-role client.
 export async function saveHealthAppointment(data: {
   id: string
   last_completed_date?: string | null
   next_due_date?: string | null
   notes?: string | null
-}, client: SupabaseClient = supabase): Promise<void> {
+}, client: SupabaseClient): Promise<void> {
   const { id, ...fields } = data
   const { error } = await client
     .from('health_appointments')
@@ -462,7 +455,7 @@ export async function saveHealthAppointment(data: {
 }
 
 // ─── fetchHealthAppointments ──────────────────────────────────────
-export async function fetchHealthAppointments(client: SupabaseClient = supabase) {
+export async function fetchHealthAppointments(client: SupabaseClient) {
   const { data, error } = await client
     .from('health_appointments')
     .select('*')
@@ -481,7 +474,7 @@ export async function fetchHealthAppointments(client: SupabaseClient = supabase)
 // already exists for this user. Relies on the unique constraint on
 // (user_id, appointment_type) — a concurrent/duplicate call is a
 // harmless no-op rather than a duplicate insert.
-export async function seedDefaultAppointments(client: SupabaseClient = supabase): Promise<void> {
+export async function seedDefaultAppointments(client: SupabaseClient): Promise<void> {
   const defaults = [
     { appointment_type: 'dermatologist',    interval_months: 6   },
     { appointment_type: 'dentist',          interval_months: 6   },
@@ -507,66 +500,11 @@ export async function seedDefaultAppointments(client: SupabaseClient = supabase)
   console.error('seedDefaultAppointments: upsert succeeded')
 }
 
-// ─── GLP-1 injections ─────────────────────────────────────────────
-// Superseded by app/api/glp1/route.ts (GET/POST, service-role client) as of
-// the RLS-safety pass — app/page.tsx now calls that route instead of these
-// two functions directly. Left in place, unused, rather than deleted: this
-// is the first of a multi-session change and glp1_injections' RLS hasn't
-// been enabled yet, so keeping the old anon-client path intact costs
-// nothing and simplifies rollback if the new route needs adjustment. Do not
-// wire these back up once RLS is on — the anon client can no longer read
-// this table at that point.
-//
-// Loads all rows (course is at most 24 injections — small table, no
-// need to window the query). Ordered ascending by date for the grid.
-export async function loadGlp1Injections(): Promise<Glp1Injection[]> {
-  const { data, error } = await supabase
-    .from('glp1_injections')
-    .select('*')
-    .eq('user_id', 'julie')
-    .order('date', { ascending: true })
-  if (error) {
-    console.error('loadGlp1Injections: query failed:', JSON.stringify(error))
-    throw error
-  }
-  return (data ?? []) as Glp1Injection[]
-}
-
-// ─── logGlp1Injection ─────────────────────────────────────────────
-// injection_number is always (highest existing injection_number) + 1,
-// regardless of whether `date` is today or a backfilled past date —
-// it tracks logging order, not chronological dose order.
-export async function logGlp1Injection(params: { date: string; dose_mg?: number; notes?: string | null }): Promise<Glp1Injection> {
-  const { data: maxRow, error: maxErr } = await supabase
-    .from('glp1_injections')
-    .select('injection_number')
-    .eq('user_id', 'julie')
-    .order('injection_number', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-  if (maxErr) throw maxErr
-  const nextNumber = ((maxRow?.injection_number as number | undefined) ?? 0) + 1
-
-  const { data, error } = await supabase
-    .from('glp1_injections')
-    .insert({
-      user_id: 'julie',
-      date: params.date,
-      dose_mg: params.dose_mg ?? 2.5,
-      injection_number: nextNumber,
-      notes: params.notes ?? null,
-    })
-    .select()
-    .single()
-  if (error) throw error
-  return data as Glp1Injection
-}
-
 // ─── getVo2SparklineData ──────────────────────────────────────────
 // today: the local date, from the time zone timeline.
-export async function getVo2SparklineData(today: string): Promise<BiomarkerReading[]> {
+export async function getVo2SparklineData(today: string, client: SupabaseClient): Promise<BiomarkerReading[]> {
   const sinceStr = addDays(today, -60)
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('biomarker_readings')
     .select('*')
     .eq('user_id', 'julie')
@@ -591,18 +529,18 @@ export async function getVo2SparklineData(today: string): Promise<BiomarkerReadi
 // calendar days, at full density (one entry per day, null where no reading —
 // same shape the Dashboard HrvChart already segments its polylines around).
 // today: the local date, from the time zone timeline.
-export async function getBodyCompositionData(today: string): Promise<BodyCompositionData> {
+export async function getBodyCompositionData(today: string, client: SupabaseClient): Promise<BodyCompositionData> {
   const windowStart = addDays(today, -59)
 
   const [markersRes, earliestWeightRes, latestWeightRes] = await Promise.all([
-    supabase
+    client
       .from('biomarker_readings')
       .select('*')
       .eq('user_id', 'julie')
       .in('marker', ['body_fat_pct', 'smm_kg', 'waist_cm'])
       .order('recorded_on', { ascending: true })
       .limit(500),
-    supabase
+    client
       .from('biomarker_readings')
       .select('*')
       .eq('user_id', 'julie')
@@ -610,7 +548,7 @@ export async function getBodyCompositionData(today: string): Promise<BodyComposi
       .order('recorded_on', { ascending: true })
       .limit(1)
       .maybeSingle(),
-    supabase
+    client
       .from('biomarker_readings')
       .select('*')
       .eq('user_id', 'julie')
@@ -636,7 +574,7 @@ export async function getBodyCompositionData(today: string): Promise<BodyComposi
   // this is what lets fat mass be computed without a per-date round trip.
   const bodyFatDates = bodyFatRows.map(r => r.recorded_on)
   const weightForBodyFatDatesRes = bodyFatDates.length > 0
-    ? await supabase
+    ? await client
         .from('biomarker_readings')
         .select('*')
         .eq('user_id', 'julie')
@@ -721,9 +659,9 @@ export async function getBodyCompositionData(today: string): Promise<BodyComposi
 }
 
 // ─── getVo2Rolling60DayAvg ────────────────────────────────────────
-export async function getVo2Rolling60DayAvg(today: string): Promise<number | null> {
+export async function getVo2Rolling60DayAvg(today: string, client: SupabaseClient): Promise<number | null> {
   const sinceStr = addDays(today, -60)
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('biomarker_readings')
     .select('value')
     .eq('user_id', 'julie')
@@ -745,7 +683,7 @@ export async function getVo2Rolling60DayAvg(today: string): Promise<number | nul
 // earlier than OURA_START_DATE, so pre-Oura waking values never mix into an
 // overnight-HRV baseline. (Windows ending before it contain no Oura data.)
 // Compute-not-store — no DB column. NOT computed from apple_hrv_avg.
-export async function getHrvRolling28DayMedian(asOfDate: string, client: SupabaseClient = supabase): Promise<number> {
+export async function getHrvRolling28DayMedian(asOfDate: string, client: SupabaseClient): Promise<number> {
   const endStr = asOfDate
   const start = new Date(endStr + 'T00:00:00Z')
   start.setUTCDate(start.getUTCDate() - 27) // 28 calendar days inclusive
@@ -784,7 +722,7 @@ export async function getHrvRolling28DayMedian(asOfDate: string, client: Supabas
 // shifted -720 (centred on noon, where nobody's bedtime falls) before
 // averaging to avoid the midnight-wraparound bug — e.g. 23:30 and 00:15
 // must NOT average to ~11:52.
-export async function getBedtimeRolling30DayAvg(asOfDate: string, client: SupabaseClient = supabase): Promise<string> {
+export async function getBedtimeRolling30DayAvg(asOfDate: string, client: SupabaseClient): Promise<string> {
   const endStr = asOfDate
   const start = new Date(endStr + 'T00:00:00Z')
   start.setUTCDate(start.getUTCDate() - 29) // 30 calendar days inclusive
@@ -823,7 +761,7 @@ export async function getBedtimeRolling30DayAvg(asOfDate: string, client: Supaba
 // max(0, 450 - effectiveDur) to a running total — days >= 450min contribute
 // 0 (no negative debt, no banking of surplus). Returns 0 if fewer than 3
 // qualifying days exist in the window. Compute-not-store — no DB column.
-export async function getSleepDebtRolling7Day(asOfDate: string, client: SupabaseClient = supabase): Promise<number> {
+export async function getSleepDebtRolling7Day(asOfDate: string, client: SupabaseClient): Promise<number> {
   const endStr = asOfDate
   const windowEnd = new Date(endStr + 'T00:00:00Z')
   windowEnd.setUTCDate(windowEnd.getUTCDate() - 1) // strictly before asOfDate
@@ -869,7 +807,7 @@ export async function getSleepDebtRolling7Day(asOfDate: string, client: Supabase
 // (BODYCIPHER.md, Sept 8, 2026 bugfix pass).
 const NEAREST_CGM_MATCH_CAP_MINUTES = 120
 
-export async function getNearestCgmReading(date: string, wakeTime: string, periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<CgmReading | null> {
+export async function getNearestCgmReading(date: string, wakeTime: string, periods: readonly TimeZonePeriod[], client: SupabaseClient): Promise<CgmReading | null> {
   const dayStart = localWallClockToUtc(periods, date, '00:00')
   const dayEnd   = localWallClockToUtc(periods, addDays(date, 1), '00:00')
   const targetMs = localWallClockToUtc(periods, date, wakeTime).getTime()
@@ -916,7 +854,7 @@ export async function getNearestCgmReading(date: string, wakeTime: string, perio
 // new table, per the locked design decision.
 const LOW_GLUCOSE_THRESHOLD_MMOL = 3.9
 
-export async function getLowEventsToday(periods: readonly TimeZonePeriod[], client: SupabaseClient = supabase): Promise<number> {
+export async function getLowEventsToday(periods: readonly TimeZonePeriod[], client: SupabaseClient): Promise<number> {
   const appDay   = localDayKey(periods, new Date())
   const dayStart = localWallClockToUtc(periods, appDay, '05:00')
   const dayEnd   = localWallClockToUtc(periods, addDays(appDay, 1), '05:00')
@@ -935,8 +873,8 @@ export async function getLowEventsToday(periods: readonly TimeZonePeriod[], clie
 }
 
 // ─── saveVo2Reading ───────────────────────────────────────────────
-export async function saveVo2Reading(value: number, date: string): Promise<void> {
-  const { error } = await supabase
+export async function saveVo2Reading(value: number, date: string, client: SupabaseClient): Promise<void> {
+  const { error } = await client
     .from('biomarker_readings')
     .insert({
       user_id:     'julie',
@@ -952,8 +890,8 @@ export async function saveVo2Reading(value: number, date: string): Promise<void>
 // ─── saveCardioReading ────────────────────────────────────────────
 // Inserts LDL and HDL rows sharing one recorded_on date so the ratio
 // trend sparkline can pair them cleanly.
-export async function saveCardioReading(ldl: number, hdl: number, date: string): Promise<void> {
-  const { error } = await supabase
+export async function saveCardioReading(ldl: number, hdl: number, date: string, client: SupabaseClient): Promise<void> {
+  const { error } = await client
     .from('biomarker_readings')
     .insert([
       { user_id: 'julie', marker: 'ldl', value: ldl, unit: 'mg/dL', recorded_on: date },
@@ -964,8 +902,8 @@ export async function saveCardioReading(ldl: number, hdl: number, date: string):
 }
 
 // ─── saveHba1cReading ─────────────────────────────────────────────
-export async function saveHba1cReading(value: number, recordedOn: string): Promise<void> {
-  const { error } = await supabase
+export async function saveHba1cReading(value: number, recordedOn: string, client: SupabaseClient): Promise<void> {
+  const { error } = await client
     .from('biomarker_readings')
     .insert({ user_id: 'julie', marker: 'hba1c', value, unit: '%', recorded_on: recordedOn })
 
@@ -988,9 +926,10 @@ export async function saveBodyScanReading(
   marker: 'body_fat_pct' | 'waist_cm' | 'visceral_fat_l' | 'smm_kg',
   value: number,
   unit: string,
-  recordedOn: string
+  recordedOn: string,
+  client: SupabaseClient
 ): Promise<void> {
-  const { error } = await supabase
+  const { error } = await client
     .from('biomarker_readings')
     .upsert(
       { user_id: 'julie', marker, value, unit, recorded_on: recordedOn },
@@ -998,13 +937,6 @@ export async function saveBodyScanReading(
     )
 
   if (error) throw error
-}
-
-// ─── fetch30DayHistory ────────────────────────────────────────────
-// Returns 30 days of entries including training sessions, used for
-// Training Load EWMA computation. Sessions are loaded via loadSessionsForDates.
-export async function fetch30DayHistory(periods: readonly TimeZonePeriod[]): Promise<DailyEntry[]> {
-  return loadRecentEntries(30, periods)
 }
 
 // ─── Breakfast templates (hardcoded) ─────────────────────────────
